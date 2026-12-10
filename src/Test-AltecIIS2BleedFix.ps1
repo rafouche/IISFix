@@ -43,7 +43,7 @@
     .\Test-AltecIIS2BleedFix.ps1 -ResultField iisFixIis2bleed
 
 .NOTES
-    Altec Solutions Group. Version 1.0.0, 2026-12-10.
+    Altec Solutions Group. Version 1.1.0, 2026-12-10.
     Based on axoncs/IIS2heal Verify-CVE-2026-145705.ps1 1.0 (MIT).
     Settings resolve in this order: command-line parameter, NinjaOne script variable, default.
     Windows PowerShell 5.1, 32- or 64-bit host. ASCII only.
@@ -56,6 +56,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 
+#include lib/Guard.ps1
 #include lib/Common.ps1
 #include lib/PatchData.ps1
 #include lib/ConfigScan.ps1

@@ -2,9 +2,21 @@
 
 function Read-AltecXml {
     param([string]$Path)
+    # Read through a file stream: XmlDocument.Load(path) treats the path as a web address, which goes wrong
+    # for folder names with # or % in them. No resolver, so the file cannot pull in anything from outside.
+    # XmlTextReader (not XmlReader.Create) on purpose: it leaves line endings alone, so a file that is saved
+    # again keeps its Windows line endings and only the changed attributes differ.
     $doc = New-Object System.Xml.XmlDocument
     $doc.PreserveWhitespace = $true
-    $doc.Load($Path)
+    $doc.XmlResolver = $null
+    $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try {
+        $reader = New-Object System.Xml.XmlTextReader -ArgumentList $stream
+        $reader.XmlResolver = $null
+        try { $doc.Load($reader) } finally { $reader.Close() }
+    } finally {
+        $stream.Dispose()
+    }
     return , $doc   # the comma stops PowerShell unrolling the document into its child nodes
 }
 
@@ -24,7 +36,8 @@ function Get-AltecConfigFileList {
         foreach ($vd in $AppHost.SelectNodes('//sites/site/application/virtualDirectory')) {
             $pp = $vd.GetAttribute('physicalPath')
             if (-not $pp) { continue }
-            $wc = Join-Path ([Environment]::ExpandEnvironmentVariables($pp)) 'web.config'
+            # Plain text join: Join-Path throws when the drive in physicalPath does not exist on this server
+            $wc = ([Environment]::ExpandEnvironmentVariables($pp)).TrimEnd('\', '/') + '\web.config'
             if (-not $files.Contains($wc)) { $files.Add($wc) }
         }
     }
@@ -44,13 +57,17 @@ function Test-AltecExplicitKey {
 
 function Get-AltecKeyFinding {
     # Findings in one parsed config file. No system access.
-    #   Kind: explicit (machineKey written into the file), encrypted (protected section), password (connection string)
+    #   Kind: explicit (machineKey written into the file), encrypted (protected section),
+    #         external (section kept in another file through configSource), password (connection string)
     param([string]$File, $Doc)
     $out = New-Object System.Collections.Generic.List[object]
     # local-name() also matches old web.config files that declare a namespace
     foreach ($mk in $Doc.SelectNodes("//*[local-name()='machineKey']")) {
         if ($mk.GetAttribute('configProtectionProvider')) {
             $out.Add([pscustomobject]@{ File = $File; Kind = 'encrypted'; Detail = 'encrypted machineKey section; rotate by hand' })
+        }
+        elseif ($mk.GetAttribute('configSource')) {
+            $out.Add([pscustomobject]@{ File = $File; Kind = 'external'; Detail = "machineKey is kept in another file ($($mk.GetAttribute('configSource'))); check and rotate by hand" })
         }
         elseif ((Test-AltecExplicitKey $mk.GetAttribute('validationKey')) -or (Test-AltecExplicitKey $mk.GetAttribute('decryptionKey'))) {
             $out.Add([pscustomobject]@{ File = $File; Kind = 'explicit'; Detail = 'machineKey written into the file' })
@@ -59,6 +76,10 @@ function Get-AltecKeyFinding {
     foreach ($cs in $Doc.SelectNodes("//*[local-name()='connectionStrings']")) {
         if ($cs.GetAttribute('configProtectionProvider')) {
             $out.Add([pscustomobject]@{ File = $File; Kind = 'password'; Detail = 'encrypted connectionStrings section; check for passwords by hand' })
+            continue
+        }
+        if ($cs.GetAttribute('configSource')) {
+            $out.Add([pscustomobject]@{ File = $File; Kind = 'password'; Detail = "connection strings are kept in another file ($($cs.GetAttribute('configSource'))); check for passwords by hand" })
             continue
         }
         foreach ($add in $cs.SelectNodes("*[local-name()='add']")) {

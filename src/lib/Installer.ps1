@@ -36,6 +36,11 @@ function Get-AltecPackageDecision {
     elseif ($Package.Net -and $Net4Line -ne 'unknown' -and $Package.Net -ne $Net4Line) {
         $d.Action = 'Skip'; $d.Text = "Not needed (this server has .NET $Net4Line)"
     }
+    elseif ($Package.NeedsUBR -and $Ubr -lt [int]$Package.NeedsUBR) {
+        # Microsoft: the July 8, 2025 cumulative update (or later) must be in before this package installs
+        $d.Action = 'Fail'
+        $d.Text   = "OS build $Build.$Ubr is too old for this package; Microsoft requires $Build.$($Package.NeedsUBR) (July 2025) or later first. Update the server through NinjaOne patching, then run this again"
+    }
     return $d
 }
 
@@ -79,24 +84,50 @@ function Test-AltecDownloadUrl {
     return [bool](Get-AltecUrlSha1 $Url)
 }
 
+function Get-AltecFileLength {
+    # Current size of a file another process is still writing, or -1 when it cannot be read.
+    # Asked through an open handle: the size in the folder listing can lag behind while a file is being written.
+    param([string]$File)
+    $fs = $null
+    try {
+        $fs = [System.IO.File]::Open($File, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        return [long]$fs.Length
+    } catch {
+        return [long]-1
+    } finally {
+        if ($null -ne $fs) { $fs.Dispose() }
+    }
+}
+
 function Save-AltecDownload {
-    # Downloads with a progress line every 30 seconds. Throws when the download fails.
-    param([string]$Url, [string]$File, [string]$KB, [int]$SizeMB)
+    # Downloads with a progress line every 30 seconds. Throws when the download fails, or when no data
+    # arrives for $StallSeconds (WebClient has no timeout of its own once a download has started).
+    param([string]$Url, [string]$File, [string]$KB, [int]$SizeMB, [int]$StallSeconds = 600)
     $of = ''
     if ($SizeMB -gt 0) { $of = " of ~$SizeMB" }
     Write-AltecStatus "Downloading $KB"
     if (Test-Path -LiteralPath $File) { Remove-Item -LiteralPath $File -Force }
     $wc = New-Object System.Net.WebClient
     try {
-        $task = $wc.DownloadFileTaskAsync([uri]$Url, $File)
-        $last = Get-Date
+        $task  = $wc.DownloadFileTaskAsync([uri]$Url, $File)
+        $last  = Get-Date
+        $moved = Get-Date      # last time the file grew
+        $bytes = [long]0
         while (-not $task.IsCompleted) {
             Start-Sleep -Seconds 2
+            $now = Get-AltecFileLength $File
+            if ($now -lt 0 -or $now -ne $bytes) {
+                # growing, or the size cannot be read (then the stall check is off rather than guessing)
+                if ($now -ge 0) { $bytes = $now }
+                $moved = Get-Date
+            }
+            elseif (((Get-Date) - $moved).TotalSeconds -ge $StallSeconds) {
+                $wc.CancelAsync()
+                throw "no data received for $StallSeconds seconds; download stopped"
+            }
             if (((Get-Date) - $last).TotalSeconds -ge 30) {
                 $last = Get-Date
-                $mb = 0
-                if (Test-Path -LiteralPath $File) { $mb = [math]::Round((Get-Item -LiteralPath $File).Length / 1MB) }
-                Write-AltecStatus "  downloading ${KB}: $mb$of MB"
+                Write-AltecStatus ('  downloading {0}: {1}{2} MB' -f $KB, [math]::Round($bytes / 1MB), $of)
             }
         }
         if ($task.IsFaulted)  { throw $task.Exception.GetBaseException().Message }
@@ -149,6 +180,7 @@ function Install-AltecUpdateSet {
     $needReboot = $false
     $failed     = $false
     $review     = $false
+    $reviewText = ''
     $pending    = 0
     $fatal      = ''
     $todo       = New-Object System.Collections.Generic.List[object]
@@ -174,7 +206,7 @@ function Install-AltecUpdateSet {
         $d = Get-AltecPackageDecision @decision
         if ($d.NeedReboot) { $needReboot = $true }
         if ($d.Action -eq 'Skip') { $row.Result = $d.Text }
-        elseif ($d.Action -eq 'Fail') { $row.Result = $d.Text; $review = $true; break }
+        elseif ($d.Action -eq 'Fail') { $row.Result = $d.Text; $review = $true; $reviewText = "$($pkg.KB): $($d.Text)"; break }
         else {
             $pending++
             if ($Apply) { $todo.Add([pscustomobject]@{ Package = $pkg; Row = $row }) }
@@ -238,6 +270,11 @@ function Install-AltecUpdateSet {
                 if ($w.NeedReboot) { $needReboot = $true }
                 Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
                 if (-not $w.Ok) { $failed = $true; break }   # later packages depend on earlier ones
+                if ($w.NeedReboot -and $pkg.Checkpoint) {
+                    # A checkpoint update must be in effect before the update that builds on it: restart, then run again
+                    Write-AltecStatus "$($pkg.KB) is a checkpoint update and needs a restart before the next update can be installed."
+                    break
+                }
             }
         } catch {
             $fatal = $_.Exception.Message
@@ -256,7 +293,7 @@ function Install-AltecUpdateSet {
     } elseif ($failed) {
         $out.Status = 'FAILED';          $out.Detail = "see the package results; wusa logs are in $WorkDir"
     } elseif ($review) {
-        $out.Status = 'REVIEW';          $out.Detail = 'an update is listed as installed but is not in effect; check by hand'
+        $out.Status = 'REVIEW';          $out.Detail = $reviewText
     } elseif (-not $Apply -and $pending -gt 0) {
         $out.Status = 'NOT_PATCHED';     $out.Detail = "$pending update(s) due; nothing installed (report only)"
     } elseif ($needReboot) {

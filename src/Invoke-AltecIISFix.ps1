@@ -62,7 +62,7 @@
     .\Invoke-AltecIISFix.ps1 -AllowedActions 'InstallNetFix,InstallOsFix,Reboot' -RebootDelaySeconds 600
 
 .NOTES
-    Altec Solutions Group. Version 1.0.0, 2026-12-10.
+    Altec Solutions Group. Version 1.1.0, 2026-12-10.
     Based on axoncs/IIS2heal Secure-IISServer.ps1 1.4 (MIT). Unlike the original, this script does not
     download other scripts at run time.
     Settings resolve in this order: command-line parameter, NinjaOne script variable, default.
@@ -84,6 +84,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
+#include lib/Guard.ps1
 #include lib/Common.ps1
 #include lib/PatchData.ps1
 #include lib/NetCheck.ps1
@@ -134,7 +135,8 @@ try {
         Write-Output ''
         Write-AltecStatus 'Step 1: NemesIIS fix (.NET Framework, CVE-2026-142748)'
         $net = Get-AltecNetStatus -Facts $facts
-        Write-Output (Get-AltecNetLine $facts $net)
+        # Step lines start with CHECK: so that only the last line of a run starts with RESULT:
+        Write-Output ((Get-AltecNetLine $facts $net) -replace '^RESULT:', 'CHECK:')
         Show-AltecNetStatus $net
         $state.NemesIIS = $net.Status
 
@@ -171,7 +173,7 @@ try {
         Write-Output ''
         Write-AltecStatus 'Step 2: IIS2Bleed fix (Windows cumulative update, CVE-2026-145705)'
         $os = Get-AltecOsStatus -Facts $facts
-        Write-Output (Get-AltecOsLine $facts $os)
+        Write-Output ((Get-AltecOsLine $facts $os) -replace '^RESULT:', 'CHECK:')
         Show-AltecOsStatus $os
         $state.IIS2Bleed = $os.Status
         $bleedApplies    = $os.Covered
@@ -234,7 +236,7 @@ try {
         Write-Output ''
         Write-AltecStatus 'Step 3: ASP.NET machine keys'
         $rotation = Invoke-AltecKeyRotation -Facts $facts -Apply ($allowed.Contains('RotateKeys')) -KeyMode $cfg.KeyMode -Force $cfg.Force -BackupRoot (Join-Path $cfg.WorkDir 'KeyBackup')
-        Write-Output (Get-AltecRotationLine $rotation)
+        Write-Output ((Get-AltecRotationLine $rotation) -replace '^RESULT:', 'CHECK:')
         Show-AltecRotation $rotation
         $state.Keys = $rotation.Status
 

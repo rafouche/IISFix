@@ -2,7 +2,11 @@
 
 Altec scripts for the two December 2026 IIS vulnerabilities on Windows Server. Each script is stand-alone, runs from NinjaOne or a SYSTEM PowerShell prompt, and **changes nothing unless you tell it to**.
 
-> **Status: not yet run on Windows.** Version 1.0.0 was written and syntax-checked without access to a Windows PowerShell host. Before using any script on a client server, do the two steps under [First use](#first-use-required-once). Do not skip them.
+> **Status: version 1.1.0, not yet run on Windows.** Do not use on a client server until [First use](#first-use-required-once) has passed.
+>
+> **Tested (on Linux, PowerShell 7.6.5, 2026-12-10):** every script parses; the build reproduces the root scripts byte for byte; the self-test passes (260 checks, 0 failed); PSScriptAnalyzer 1.25.0 reports no Windows PowerShell 5.1 syntax, command or type problems; the download loop was run against a local test web server; every KB, fixed build, download address, SHA-1 and size was checked against Microsoft (see [What was verified](#what-was-verified-and-what-was-not)).
+>
+> **Not tested:** anything under Windows PowerShell 5.1 itself, and anything that touches Windows: registry reads, the .NET file-version scan, installed-update lookup, download through the Windows network stack, signature check, `wusa`, the Windows Update service change, `iisreset`, `icacls`, `reg load`, editing a live `web.config`, the restart, and the NinjaOne custom field. No update package was downloaded or installed.
 
 | Name | CVE | What it is | What fixes it |
 |---|---|---|---|
@@ -33,6 +37,15 @@ Fixed builds:
 
 A later cumulative update also passes, because it carries the fix.
 
+Microsoft's prerequisites, which the install actions enforce:
+
+| Windows Server | Must already be at | Otherwise |
+|---|---|---|
+| 2016 | 14393.8246 (July 8, 2025 update) before KB5134786 | Result `REVIEW`; nothing is installed. Update through NinjaOne patching first. |
+| 2019 | 17763.7558 (July 8, 2025 update) before KB5134640 | Same |
+| 2022 | 20348.3932 (July 8, 2025 update) before KB5133464 | Same |
+| 2025 | 26100.1742 (checkpoint KB5043080) before KB5134635 | The script installs the checkpoint, then stops with `REBOOT_REQUIRED`. Restart and run it again for KB5134635. |
+
 ## Exit codes
 
 The same in every script, so one NinjaOne condition works for all of them.
@@ -43,13 +56,15 @@ The same in every script, so one NinjaOne condition works for all of them.
 | 1 | `NOT_PATCHED` | A fix is missing and nothing was installed | Allow the install |
 | 2 | `REBOOT_REQUIRED` | Installed; a restart is needed | Restart, run again |
 | 3 | `OUT_OF_SCOPE` | The script does not cover this machine | None |
-| 4 | `ERROR` | The script could not run | Read the output |
-| 5 | `REVIEW` | A result needs a person (for example: KB listed as installed, files still old) | Check by hand |
+| 4 | `ERROR` | The script could not run, or hit an error it did not expect | Read the output |
+| 5 | `REVIEW` | A result needs a person (for example: KB listed as installed, files still old; or the server is too far behind for the December update) | Check by hand |
 | 6 | `KEYS_TO_REVIEW` | Patched, but `web.config` holds a machineKey or passwords | Decide on rotation |
 | 7 | `FAILED` | A download, install or rotation failed | Read the output and the wusa logs |
 | 8 | `BLOCKED` | Key rotation refused: a fix is not in effect yet | Patch and restart first |
 
-Every script ends its summary with one `RESULT: <result> | Host: ...` line.
+Every script prints exactly one `RESULT: <result> | Host: ...` line per run. Lines that start with `CHECK:` are the steps of an install or all-in-one run, not the result.
+
+Exit 1 is also what PowerShell itself returns when a script cannot be read at all (for example a damaged paste). If a server shows exit 1 with no `RESULT:` line in the output, treat it as an error, not as `NOT_PATCHED`.
 
 ## Settings
 
@@ -70,21 +85,18 @@ Every setting resolves in the Altec order: **command-line parameter, then NinjaO
 
 ## First use (required once)
 
-Prerequisite: a Windows machine with Windows PowerShell 5.1 and a clone of this repository. Then one non-production Windows Server 2019 or 2022 with IIS.
+Prerequisite: one non-production Windows Server 2019 or 2022 with IIS, a snapshot of it, and a copy of this repository on it.
 
-1. **Self-test.** On any Windows machine:
-   ```powershell
-   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-AltecIISFixLogic.ps1
-   ```
-   Expected last line: `Self-test: <n> passed, 0 failed.` It parses every script with the real PowerShell parser and checks the decision logic. It changes nothing. If anything fails, stop and fix it before going further.
-2. **Lab run.** On the test server, from an elevated prompt:
-   ```powershell
-   .\Invoke-AltecIISFix.ps1                                              # report only
-   .\Invoke-AltecIISFix.ps1 -AllowedActions 'InstallNetFix,InstallOsFix' # patch, no restart
-   ```
-   Restart the server, run the report again, and confirm `RESULT: COMPLETE` or `KEYS_TO_REVIEW`. Then test `Invoke-AltecIISKeyRotation.ps1 -Apply true` on that test server and confirm the site still loads.
+Follow [`tests/LAB-TEST.md`](tests/LAB-TEST.md) from top to bottom. It gives the exact commands and the `RESULT:` line to expect at each step:
 
-When both pass, remove the status banner at the top of this file.
+1. Self-test under Windows PowerShell 5.1 (`powershell.exe`). Expected last line: `Self-test: 260 passed, 0 failed.`
+2. Report-only run.
+3. Install without restart.
+4. Re-check after the restart.
+5. Key rotation with `Remove`, then with `Replace`.
+6. Rollback from the `KeyBackup` folder.
+
+If any step shows a different result, stop and fix it before going further. When all steps pass, replace the status banner at the top of this file with the date and the server version the lab run was done on.
 
 ## Deploying from NinjaOne
 
@@ -94,6 +106,7 @@ Order of operations: **custom field first, then the script, then report-only acr
 
 - NinjaOne technician rights to add automations and device custom fields.
 - Target servers: Windows Server 2016-2025, 64-bit, with outbound HTTPS to `catalog.s.download.windowsupdate.com` and `catalog.sf.dl.delivery.mp.microsoft.com`.
+- Target servers already at the July 2025 update or later (see the prerequisite table under [The scripts](#the-scripts)). Older servers must be patched through NinjaOne patch management first.
 - Free space on the system drive for the cumulative update: 6 GB on 2019, 5 GB on 2022, 10 GB on 2025.
 - A maintenance window agreed with the client for the restart. Business hours are 8-5 M-F; do not restart a client server in that window without their OK.
 
@@ -129,6 +142,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1
 
 `ResultField` does nothing here: the custom-field command only exists when the NinjaOne agent starts the script.
 
+Run install actions from the server's own console, an RDP session, or NinjaOne. Do not run them through PowerShell remoting (`Enter-PSSession`, `Invoke-Command`): Windows does not allow `wusa` to install updates in a remote session, and the install fails with access denied.
+
 ### Verification
 
 - `Test-AltecNemesIISFix.ps1` and `Test-AltecIIS2BleedFix.ps1` both return `PATCHED` (exit 0).
@@ -153,6 +168,14 @@ With `Apply = true` (or `RotateKeys` allowed), the rotation:
 Side effects: everyone signed in to the sites is signed out, and data an application encrypted with the old key may become unreadable. Check with the application vendor first.
 
 It never prints key or password values. It does not change connection-string passwords; change those in the database and in `web.config` together. It refuses to run on SharePoint and Exchange servers. Web farms need the same key on every node: set those by hand.
+
+What the rotation reports but does not change, so these need a person:
+
+- A `machineKey` section that is encrypted, or kept in another file (`configSource`). The table shows the file; the result does **not** become `KEYS_TO_REVIEW` for these alone.
+- Connection strings that are encrypted or kept in another file. These count as passwords to review.
+- `machine.config`. It is not scanned. A machine key is almost never set there; check by hand if the client's application vendor says otherwise.
+
+If a step fails part-way, the result is `FAILED` and IIS is started again. Files already changed stay changed (their backups are in the `KeyBackup` folder), and the rotation is not recorded as done, so a second run with `Apply = true` finishes the job.
 
 ### Rollback
 
@@ -185,14 +208,22 @@ It does not remove an attacker who already got in. If Altec's security monitorin
 
 ## What was verified, and what was not
 
+Checked on 2026-12-10 against Microsoft's own sources: the MSRC Security Update Guide (CVE records), `support.microsoft.com` KB articles, and the Microsoft Update Catalog.
+
 | Item | State |
 |---|---|
 | Source scripts read line by line for unsafe behaviour | Done. Nothing hidden; the only network targets are GitHub raw (wrapper) and the two Microsoft catalog hosts. |
-| CVE numbers, KB numbers, fixed .NET file versions, fixed OS builds for 2019/2022/2025 | Confirmed against independent write-ups (Rapid7, Stingrai) on 2026-12-10. |
-| Server 2016 OS build 14393.9782, servicing stack KB5134638, Server 2025 checkpoint KB5043080, the KB5139776/KB5139772 note | Carried over from IIS2heal. Not independently confirmed. |
-| Download addresses and their SHA-1 values | Carried over from IIS2heal. Not fetched: the build environment could not reach the Microsoft catalog. Each script checks the SHA-1 at install time. |
-| Syntax | Checked with a third-party PowerShell grammar. Not yet parsed by PowerShell itself: run the self-test. |
-| Behaviour on Windows Server | **Not tested.** Do the lab run. |
+| CVE numbers, affected products, KB numbers per OS and .NET version | **Confirmed** (MSRC records for CVE-2026-142748 and CVE-2026-145705). Server 2016 and 23H2 are not listed for CVE-2026-145705. |
+| Fixed .NET file versions | **Confirmed** (MSRC), with one correction: .NET 3.5 on Server 2022 with .NET 4.8 (KB5137287) is fixed at 2.0.50727.9192, not 9077. Version 1.0.0 would have passed a Server 2022 server whose .NET 3.5 was still unpatched. Fixed in 1.1.0. |
+| Fixed OS builds 17763.9623, 20348.6016, 26100.34029, hotpatch KB5134633 (26100.33917) | **Confirmed** (MSRC and the KB articles). |
+| Server 2016: OS build 14393.9782 = KB5134786; servicing stack update KB5134638 | **Confirmed** (KB5134786 and KB5134638 articles). The KB5134786 article adds a prerequisite the scripts did not know: the July 8, 2025 update (14393.8246) or later. Added in 1.1.0, with the matching prerequisites for 2019 and 2022. |
+| Server 2025: checkpoint KB5043080 (26100.1742) before KB5134635 | **Confirmed** (KB5134635 article; the catalog lists both files under KB5134635). Whether KB5134635 can be installed before the restart that follows the checkpoint is not stated; 1.1.0 stops after the checkpoint and asks for a restart. |
+| KB5139776 (2022) and KB5139772 (2019) never show as installed | **Partly confirmed.** Microsoft publishes them as parent articles and names KB5137287/KB5137284 and KB5137290/KB5137289 as the updates that install. Microsoft does not say in so many words that the parent number is absent from the installed list. The scripts do not depend on it either way: they never look for the parent numbers. Check in the lab run. |
+| Download addresses | **Confirmed.** All 12 answer HTTP 200 (HEAD request) and match the address the Update Catalog gives for that KB. |
+| SHA-1 values and sizes | **Confirmed** against the Update Catalog for all 12 packages. Sizes corrected in 1.1.0: KB5134786 is 1655 MB (was 1600), KB5134635 is 1983 MB (was 2500, which included the checkpoint). No package was downloaded, so no file was hashed here; each script checks the SHA-1 at install time. |
+| Syntax | Parsed by PowerShell 7.6.5 with no errors. PSScriptAnalyzer 1.25.0 with the Windows PowerShell 5.1 compatibility rules: no findings. **Not yet parsed by Windows PowerShell 5.1 itself**: run the self-test. |
+| Decision logic | Self-test passes under PowerShell 7.6.5 on Linux (260 checks). |
+| Behaviour on Windows Server | **Not tested.** Do the lab run in `tests/LAB-TEST.md`. |
 
 ## Maintaining
 
@@ -203,4 +234,33 @@ Edit `src\` (templates) and `src\lib\` (shared code), never the scripts in the r
 .\tests\Test-AltecIISFixLogic.ps1
 ```
 
-Scripts must stay ASCII only; the build stops on any other character.
+Scripts must stay ASCII only; the build stops on any other character. The self-test also fails if a root script does not match `src\`, so a forgotten rebuild is caught.
+
+Optional, where PSScriptAnalyzer is installed (`Install-Module PSScriptAnalyzer`):
+
+```powershell
+Invoke-ScriptAnalyzer -Path .\src -Recurse -Settings .\tests\PSScriptAnalyzerSettings.psd1
+```
+
+Any `PSUseCompatible...` finding is a real problem: the script would not run on Windows PowerShell 5.1. These findings are left on purpose: `PSAvoidUsingWriteHost` (progress lines must not end up in a function's return value), `PSAvoidUsingBrokenHashAlgorithms` (SHA-1 is the hash the Update Catalog publishes), `PSUseSingularNouns`, `PSUseShouldProcessForStateChangingFunctions` (the flagged functions only work in memory, or are behind `Apply`), `PSAvoidUsingPositionalParameters`, and `PSUseDeclaredVarsMoreThanAssignments` for `$AltecPatch` (it is used by the other files).
+
+## Version history
+
+**1.1.0 (2026-12-10), first verification pass. Not yet run on Windows.**
+
+- Check: .NET 3.5 on Server 2022 with .NET 4.8 is now compared with 2.0.50727.9192 (was 9077).
+- Check: a site whose folder is on a drive that is not there no longer stops the `web.config` scan.
+- Check: `machineKey` and `connectionStrings` sections kept in another file (`configSource`) are reported.
+- Install: refuses with `REVIEW` when the server is below Microsoft's prerequisite build, instead of failing in `wusa`.
+- Install: stops for a restart after the Server 2025 checkpoint update.
+- Install: a download that receives no data for 10 minutes is stopped and reported, instead of hanging until the NinjaOne timeout.
+- Rotation: stops before changing anything if the backup folder cannot be locked down.
+- Rotation: IIS is started again even when `iisreset /stop` itself fails.
+- Rotation: an application pool profile that cannot be loaded or unloaded is reported as a failure instead of "cleared".
+- All scripts: an unexpected error ends with a `RESULT: ERROR` line and exit 4, not PowerShell's exit 1.
+- Install and all-in-one scripts: step lines now start with `CHECK:`, so each run prints exactly one `RESULT:` line.
+- `web.config` is read through a file stream, so folder names with `#` or `%` work.
+- Patch data: sizes for every package, corrected sizes for KB5134786 and KB5134635.
+- Self-test: runs on Linux and Windows; new checks for line endings, PowerShell 7-only syntax, root scripts matching `src\`, and the items above.
+
+**1.0.0 (2026-12-10).** First version, written without a PowerShell host.

@@ -92,7 +92,9 @@ function Invoke-AltecAutoGenKey {
             if (Test-Path -LiteralPath $hive) {
                 $tmp = 'AltecIISFix_' + ($Sid -replace '-', '_')
                 $p = Start-Process -FilePath $reg -ArgumentList "load `"HKU\$tmp`" `"$hive`"" -Wait -PassThru -WindowStyle Hidden
-                if ($p.ExitCode -eq 0) { $root = $tmp; $loaded = $tmp }
+                # Not loaded = the key stored in this profile was not removed. Say so instead of reporting success.
+                if ($p.ExitCode -ne 0) { throw "could not load the profile registry of $Sid (reg load exit $($p.ExitCode)); its stored key was not removed" }
+                $root = $tmp; $loaded = $tmp
             }
         }
     }
@@ -108,11 +110,14 @@ function Invoke-AltecAutoGenKey {
             if ($loaded) {
                 [GC]::Collect()
                 [GC]::WaitForPendingFinalizers()
+                $unloaded = $false
                 foreach ($i in 1..3) {
                     $p = Start-Process -FilePath $reg -ArgumentList "unload `"HKU\$loaded`"" -Wait -PassThru -WindowStyle Hidden
-                    if ($p.ExitCode -eq 0) { break }
+                    if ($p.ExitCode -eq 0) { $unloaded = $true; break }
                     Start-Sleep -Seconds 2
                 }
+                # A hive left loaded keeps the profile locked, and the application pool would start with a temporary profile
+                if (-not $unloaded) { throw "the profile registry of $Sid is still loaded as HKU\$loaded; run: reg unload HKU\$loaded" }
             }
         }
     }
@@ -229,7 +234,11 @@ function Invoke-AltecKeyRotation {
     New-Item -ItemType Directory -Path $r.Backup -Force | Out-Null
     # Backups hold the old keys: Administrators and SYSTEM only
     $acl = "`"$($r.Backup)`" /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F"
-    $null = Start-Process -FilePath (Join-Path $sysDir 'icacls.exe') -ArgumentList $acl -Wait -PassThru -WindowStyle Hidden
+    $p = Start-Process -FilePath (Join-Path $sysDir 'icacls.exe') -ArgumentList $acl -Wait -PassThru -WindowStyle Hidden
+    if ($p.ExitCode -ne 0) {
+        # Without this the old keys would sit in a folder other accounts can read. Stop before anything is changed.
+        $r.Status = 'FAILED'; $r.Detail = "could not restrict the backup folder (icacls exit $($p.ExitCode)); nothing was changed"; return $r
+    }
 
     $keyMap    = @{}
     $regBackup = New-Object System.Collections.Generic.List[object]
@@ -245,9 +254,9 @@ function Invoke-AltecKeyRotation {
             foreach ($i in $r.Items) { if ($i.File -eq $f -and $i.Kind -eq 'explicit') { $i.Detail = "machineKey written into the file: $how" } }
         }
 
+        $stopped = $true   # set before the call: a stop that fails half way must still be followed by a start
         $p = Start-Process -FilePath $iisreset -ArgumentList '/stop' -Wait -PassThru -WindowStyle Hidden
-        if ($p.ExitCode -ne 0) { throw "iisreset /stop failed (exit $($p.ExitCode))" }
-        $stopped = $true
+        if ($p.ExitCode -ne 0) { throw "iisreset /stop failed (exit $($p.ExitCode)); keys in web.config were changed, auto-generated keys were not cleared" }
 
         foreach ($pool in $r.Pools) {
             if (-not $pool.Sid) { $pool.Cleared = 'account not found'; $problem = 'one or more app pool accounts could not be resolved'; continue }
@@ -263,7 +272,7 @@ function Invoke-AltecKeyRotation {
         }
         if ($stopped) {
             $p = Start-Process -FilePath $iisreset -ArgumentList '/start' -Wait -PassThru -WindowStyle Hidden
-            if ($p.ExitCode -ne 0) { $problem = "IIS did not start again (iisreset /start exit $($p.ExitCode)); start it by hand" }
+            if ($p.ExitCode -ne 0) { $problem = "IIS did not start again (iisreset /start exit $($p.ExitCode)); start it by hand. $problem" }
         }
     }
 

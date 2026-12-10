@@ -5,11 +5,16 @@
 
 .DESCRIPTION
     Run this on any Windows machine with Windows PowerShell 5.1 after editing src\ or the patch data.
-      1. Parses every script with the real PowerShell parser and checks it is ASCII only.
+    It also runs under PowerShell 7 on Windows, Linux or macOS (used for checks during development), but
+    only a run under Windows PowerShell 5.1 proves the scripts parse on the version they target.
+      1. Parses every script with the real PowerShell parser and checks it is ASCII only, has Windows
+         line endings, uses no PowerShell 7-only syntax, and that the scripts in the repository root
+         match what build\Build.ps1 would produce from src\.
       2. Loads the function libraries and checks the decision logic with made-up inputs
          (which KB a server needs, PATCHED / NOT_PATCHED / REBOOT_REQUIRED / REVIEW, wusa exit codes,
          download address rules, web.config machineKey handling).
-    It does not test anything that touches the system: registry reads, file version scans, downloads,
+    It writes one temporary web.config in the temp folder and deletes it. It does not test anything that
+    touches the system: registry reads, file version scans, downloads,
     wusa, iisreset. Those need a run on a test server.
 
     Exit 0 = all checks passed. Exit 1 = at least one check failed.
@@ -43,12 +48,67 @@ foreach ($f in $files) {
     $null = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors)
     Assert-AltecEqual "parse: $($f.Name)" 0 (@($errors).Count)
     foreach ($e in @($errors)) { Write-Output "      line $($e.Extent.StartLineNumber): $($e.Message)" }
-    $nonAscii = @([System.IO.File]::ReadAllBytes($f.FullName) | Where-Object { $_ -gt 127 }).Count
+    $bytes    = [System.IO.File]::ReadAllBytes($f.FullName)
+    $nonAscii = @($bytes | Where-Object { $_ -gt 127 }).Count
     Assert-AltecEqual "ascii: $($f.Name)" 0 $nonAscii
+
+    # Windows line endings only: every LF must follow a CR
+    $text   = [System.Text.Encoding]::ASCII.GetString($bytes)
+    $bareLf = [regex]::Matches($text, '(?<!\r)\n').Count
+    Assert-AltecEqual "line endings: $($f.Name)" 0 $bareLf
+}
+
+# PowerShell 7-only syntax must not appear in the scripts. Windows PowerShell 5.1 reports it as a parse error
+# above; this catches it when the self-test itself runs under PowerShell 7.
+$ps7Nodes  = @('TernaryExpressionAst', 'PipelineChainAst')
+$ps7Tokens = @('QuestionQuestion', 'QuestionQuestionEquals', 'QuestionDot', 'QuestionLBracket')
+foreach ($f in $files) {
+    $tokens = $null
+    $errors = $null
+    $ast    = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors)
+    $nodes  = @($ast.FindAll({ param($n) $ps7Nodes -contains $n.GetType().Name }, $true))
+    $toks   = @($tokens | Where-Object { $ps7Tokens -contains [string]$_.Kind })
+    Assert-AltecEqual "no PowerShell 7 syntax: $($f.Name)" 0 ($nodes.Count + $toks.Count)
+    foreach ($n in $nodes) { Write-Output "      line $($n.Extent.StartLineNumber): $($n.Extent.Text)" }
+    foreach ($t in $toks)  { Write-Output "      line $($t.Extent.StartLineNumber): $($t.Text)" }
+}
+
+# The stand-alone scripts in the repository root must be exactly what the build makes from src
+$srcDir    = Join-Path $root 'src'
+$templates = @(Get-ChildItem -LiteralPath $srcDir -Filter '*.ps1' -File)
+Assert-AltecEqual 'build: six templates' 6 $templates.Count
+foreach ($template in $templates) {
+    $out   = New-Object System.Collections.Generic.List[string]
+    $first = $true
+    foreach ($line in [System.IO.File]::ReadAllLines($template.FullName)) {
+        if ($line -match '^#include\s+(\S+)\s*$') {
+            $part = $srcDir
+            foreach ($piece in ($Matches[1] -split '[\\/]')) { $part = Join-Path $part $piece }
+            foreach ($partLine in [System.IO.File]::ReadAllLines($part)) { $out.Add($partLine) }
+        } else {
+            $out.Add($line)
+        }
+        if ($first) {
+            $out.Add('# GENERATED FILE. Edit src\ and run build\Build.ps1; do not edit this copy.')
+            $out.Add('')
+            $first = $false
+        }
+    }
+    $expected = ($out -join "`r`n") + "`r`n"
+    $builtPath = Join-Path $root $template.Name
+    $actual = ''
+    if (Test-Path -LiteralPath $builtPath) { $actual = [System.IO.File]::ReadAllText($builtPath, [System.Text.Encoding]::ASCII) }
+    Assert-AltecEqual "build: root copy is current: $($template.Name)" $true ($expected -ceq $actual)
+
+    # Every stand-alone script carries the last-resort error guard (unhandled error = exit 4, never PowerShell's exit 1)
+    $tokens = $null
+    $errors = $null
+    $ast    = [System.Management.Automation.Language.Parser]::ParseInput($actual, [ref]$tokens, [ref]$errors)
+    Assert-AltecEqual "error guard present: $($template.Name)" $true ([bool]$ast.Find({ param($n) $n -is [System.Management.Automation.Language.TrapStatementAst] }, $false))
 }
 
 # ---------------- 2. logic ----------------
-$lib = Join-Path $root 'src\lib'
+$lib = Join-Path (Join-Path $root 'src') 'lib'
 . (Join-Path $lib 'Common.ps1')
 . (Join-Path $lib 'PatchData.ps1')
 . (Join-Path $lib 'NetCheck.ps1')
@@ -95,6 +155,19 @@ $plan = @(Get-AltecNetPlan -Build 26100 -Net4Line '4.8.1' -Has35 $false)
 Assert-AltecEqual 'plan 2025: KB' 'KB5137282' $plan[0].KB
 Assert-AltecEqual 'plan unknown build: items' 0 (@(Get-AltecNetPlan -Build 9600 -Net4Line '4.8' -Has35 $false).Count)
 
+# .NET 3.5 fixed file version per OS, as Microsoft lists them for CVE-2026-142748
+function Get-TestNet35Fixed {
+    param([int]$Build, [string]$Net4Line)
+    $row = @(Get-AltecNetPlan -Build $Build -Net4Line $Net4Line -Has35 $true | Where-Object { $_.Component -eq '.NET 3.5' })
+    return $row[0].FixedText
+}
+Assert-AltecEqual 'plan 2025: .NET 3.5 fixed version'       '2.0.50727.9192' (Get-TestNet35Fixed 26100 '4.8.1')
+Assert-AltecEqual 'plan 2022/4.8.1: .NET 3.5 fixed version' '2.0.50727.9192' (Get-TestNet35Fixed 20348 '4.8.1')
+Assert-AltecEqual 'plan 2022/4.8: .NET 3.5 fixed version'   '2.0.50727.9192' (Get-TestNet35Fixed 20348 '4.8')
+Assert-AltecEqual 'plan 2019/4.8: .NET 3.5 fixed version'   '2.0.50727.9077' (Get-TestNet35Fixed 17763 '4.8')
+Assert-AltecEqual 'plan 2019/4.7.2: .NET 3.5 fixed version' '2.0.50727.9077' (Get-TestNet35Fixed 17763 '4.7.2')
+Assert-AltecEqual 'plan 2016: .NET 3.5 fixed version'       '2.0.50727.8990' (Get-TestNet35Fixed 14393 '4.7.2')
+
 # NemesIIS item states
 function New-TestItem {
     param([bool]$Listed)
@@ -139,6 +212,12 @@ Assert-AltecEqual 'patch data: package count' 12 $allPackages.Count
 foreach ($p in $allPackages) {
     Assert-AltecEqual "address ok: $($p.KB)" $true (Test-AltecDownloadUrl $p.Url)
     Assert-AltecEqual "address names its KB: $($p.KB)" $true ($p.Url -like "*-$($p.KB.ToLower())-*")
+    Assert-AltecEqual "size is set: $($p.KB)" $true ([int]$p.SizeMB -gt 0)
+    if ($p.NeedsUBR) { Assert-AltecEqual "prerequisite build is below the fixed build: $($p.KB)" $true ([int]$p.NeedsUBR -lt [int]$p.MinUBR) }
+}
+foreach ($b in 14393, 17763, 20348) {
+    $withPrereq = @(@($AltecPatch.NetPackages[$b]) + @($AltecPatch.OsPackages[$b]) | Where-Object { $_ -and $_.MinUBR -and $_.NeedsUBR })
+    Assert-AltecEqual "OS update for build $b carries Microsoft's prerequisite build" 1 $withPrereq.Count
 }
 Assert-AltecEqual 'address: http refused'       $false (Test-AltecDownloadUrl 'http://catalog.s.download.windowsupdate.com/c/x_1c509c9ac726c349e6699e40467cd1f30cb6568d.msu')
 Assert-AltecEqual 'address: other host refused' $false (Test-AltecDownloadUrl 'https://example.com/x_1c509c9ac726c349e6699e40467cd1f30cb6568d.msu')
@@ -159,6 +238,10 @@ Assert-AltecEqual 'decide: .NET version unknown'     'Install' (Get-AltecPackage
 Assert-AltecEqual 'decide: .NET KB listed'           'Skip'    (Get-AltecPackageDecision -Package $net -Ubr 6000 -Build 20348 -Net4Line '4.8' -KBListed $true -HotpatchListed $false -RebootPending $false).Action
 Assert-AltecEqual 'decide: 2016 SSU not needed'      'Skip'    (Get-AltecPackageDecision -Package $ssu -Ubr 9782 -Build 14393 -Net4Line '4.8' -KBListed $false -HotpatchListed $false -RebootPending $false).Action
 Assert-AltecEqual 'decide: 2016 SSU needed'          'Install' (Get-AltecPackageDecision -Package $ssu -Ubr 9615 -Build 14393 -Net4Line '4.8' -KBListed $false -HotpatchListed $false -RebootPending $false).Action
+$old = @{ KB = 'KB5133464'; MinUBR = 6016; NeedsUBR = 3932 }
+Assert-AltecEqual 'decide: server too far behind'    'Fail'    (Get-AltecPackageDecision -Package $old -Ubr 3931 -Build 20348 -Net4Line '4.8' -KBListed $false -HotpatchListed $false -RebootPending $false).Action
+Assert-AltecEqual 'decide: at prerequisite build'    'Install' (Get-AltecPackageDecision -Package $old -Ubr 3932 -Build 20348 -Net4Line '4.8' -KBListed $false -HotpatchListed $false -RebootPending $false).Action
+Assert-AltecEqual 'decide: behind but already fixed' 'Skip'    (Get-AltecPackageDecision -Package $old -Ubr 6016 -Build 20348 -Net4Line '4.8' -KBListed $false -HotpatchListed $false -RebootPending $false).Action
 
 # wusa exit codes
 Assert-AltecEqual 'wusa: 0'                    $true  (ConvertTo-AltecWusaResult -ExitCode 0 -Package $lcu).Ok
@@ -206,12 +289,48 @@ $enc.LoadXml('<configuration><system.web><machineKey configProtectionProvider="R
 Assert-AltecEqual 'scan: encrypted section flagged'    'encrypted' (@(Get-AltecKeyFinding -File 'test' -Doc $enc)[0].Kind)
 Assert-AltecEqual 'rotate: encrypted section untouched' 0 (Update-AltecMachineKeyDoc -Doc $enc -KeyMode 'Remove' -KeyMap @{})
 
+$ext = New-Object System.Xml.XmlDocument
+$ext.LoadXml('<configuration><connectionStrings configSource="conn.config" /><system.web><machineKey configSource="keys.config" /></system.web></configuration>')
+$extFindings = @(Get-AltecKeyFinding -File 'test' -Doc $ext)
+Assert-AltecEqual 'scan: machineKey in another file flagged'         1 (@($extFindings | Where-Object { $_.Kind -eq 'external' }).Count)
+Assert-AltecEqual 'scan: connection strings in another file flagged' 1 (@($extFindings | Where-Object { $_.Kind -eq 'password' }).Count)
+Assert-AltecEqual 'rotate: machineKey in another file untouched'     0 (Update-AltecMachineKeyDoc -Doc $ext -KeyMode 'Remove' -KeyMap @{})
+
+# reading and saving a config file on disk (temporary folder only; the folder name has # and % in it on purpose)
+$tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ('AltecIISFix #1 %20 ' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+try {
+    $tempFile = Join-Path $tempDir 'web.config'
+    $original = "<?xml version=`"1.0`" encoding=`"utf-8`"?>`r`n<configuration>`r`n  <!-- keep me -->`r`n  <system.web>`r`n    <machineKey validationKey=`"AAAA`" decryptionKey=`"BBBB`" />`r`n  </system.web>`r`n</configuration>`r`n"
+    [System.IO.File]::WriteAllText($tempFile, $original)
+    $disk = Read-AltecXml $tempFile
+    Assert-AltecEqual 'file: read from a folder with # and % in its name' 'configuration' $disk.DocumentElement.Name
+    Assert-AltecEqual 'file: current size through a handle' ([System.IO.FileInfo]$tempFile).Length (Get-AltecFileLength $tempFile)
+    $null = Update-AltecMachineKeyDoc -Doc $disk -KeyMode 'Remove' -KeyMap @{}
+    $disk.Save($tempFile)
+    $saved    = [System.IO.File]::ReadAllText($tempFile)
+    $expected = $original.Replace('"AAAA"', '"AutoGenerate,IsolateApps"').Replace('"BBBB"', '"AutoGenerate,IsolateApps"')
+    Assert-AltecEqual 'file: only the key attributes change on save' $expected $saved
+    Assert-AltecEqual 'file: saved file reads back with no explicit key' 0 (@(Get-AltecKeyFinding -File 'test' -Doc (Read-AltecXml $tempFile) | Where-Object { $_.Kind -eq 'explicit' }).Count)
+} finally {
+    Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+Assert-AltecEqual 'file: size of a missing file is -1' -1 (Get-AltecFileLength (Join-Path $tempDir 'missing.msu'))
+
 # IIS site list from applicationHost.config (in memory only)
 $appHost = New-Object System.Xml.XmlDocument
 $appHost.LoadXml('<configuration><system.applicationHost><applicationPools><add name="A" /><add name="B"><processModel identityType="NetworkService" /></add></applicationPools><sites><site name="s"><application path="/"><virtualDirectory path="/" physicalPath="C:\inetpub\wwwroot" /></application></site></sites></system.applicationHost></configuration>')
 $list = @(Get-AltecConfigFileList $appHost)
 Assert-AltecEqual 'config list: site web.config first' 'C:\inetpub\wwwroot\web.config' $list[0]
 Assert-AltecEqual 'config list: site + 4 machine-wide' 5 $list.Count
+# a site on a drive that does not exist, a trailing backslash, and an environment variable must not stop the scan
+$env:AltecSelfTestDir = 'D:\Sites'
+$odd = New-Object System.Xml.XmlDocument
+$odd.LoadXml('<configuration><system.applicationHost><sites><site name="s"><application path="/"><virtualDirectory path="/" physicalPath="0:\gone\app\" /><virtualDirectory path="/v" physicalPath="%AltecSelfTestDir%\v" /></application></site></sites></system.applicationHost></configuration>')
+$oddList = @(Get-AltecConfigFileList $odd)
+Remove-Item Env:\AltecSelfTestDir
+Assert-AltecEqual 'config list: missing drive, trailing backslash' '0:\gone\app\web.config' $oddList[0]
+Assert-AltecEqual 'config list: environment variable expanded'     'D:\Sites\v\web.config'  $oddList[1]
 $pools = @(Get-AltecAppPoolAccount $appHost)
 Assert-AltecEqual 'app pools: count' 2 $pools.Count
 Assert-AltecEqual 'app pools: NetworkService SID' 'S-1-5-20' $pools[1].Sid

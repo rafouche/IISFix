@@ -69,7 +69,7 @@
     .\Invoke-AltecIISKeyRotation.ps1 -Apply true -KeyMode Remove
 
 .NOTES
-    Altec Solutions Group. Version 1.0.0, 2026-12-10.
+    Altec Solutions Group. Version 1.1.0, 2026-12-10.
     Based on axoncs/IIS2heal Rotate-IISMachineKey.ps1 1.1 (MIT).
     Settings resolve in this order: command-line parameter, NinjaOne script variable, default.
     Windows PowerShell 5.1, run as administrator or SYSTEM. ASCII only.
@@ -86,6 +86,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 
+#include lib/Guard.ps1
 #include lib/Common.ps1
 #include lib/PatchData.ps1
 #include lib/NetCheck.ps1

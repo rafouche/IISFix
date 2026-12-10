@@ -18,7 +18,9 @@
       Server 2022  KB5137284  .NET 3.5 + 4.8.1     or  KB5137287  .NET 3.5 + 4.8
       Server 2019  KB5137289  .NET 3.5 + 4.8       or  KB5137290  .NET 3.5 + 4.7.2
       Server 2016  KB5134638  servicing stack update, installed first
-                   KB5134786  OS cumulative update, about 1.6 GB (carries the .NET 3.5 and 4.6.2-4.7.2 fix)
+                   KB5134786  OS cumulative update, 1655 MB (carries the .NET 3.5 and 4.6.2-4.7.2 fix).
+                              Microsoft requires OS build 14393.8246 (July 8, 2025) or later first; an older
+                              server reports REVIEW and nothing is installed.
                    KB5137295  .NET 4.8, only when .NET 4.8 is installed
 
     Only the package for the .NET version the server has is downloaded.
@@ -34,7 +36,8 @@
     REBOOT_REQUIRED   2     installed; restart needed, then run the check
     OUT_OF_SCOPE      3     not Windows Server 2016-2025
     ERROR             4     could not run: not administrator, not enough disk space, bad download address
-    REVIEW            5     an update is listed as installed but is not in effect, or still not patched after the install
+    REVIEW            5     an update is listed as installed but is not in effect, still not patched after the
+                            install, or Server 2016 is too far behind for the OS update (see above)
     FAILED            7     a download, verification or install failed
 
 .PARAMETER Apply
@@ -58,7 +61,7 @@
     .\Install-AltecNemesIISFix.ps1 -Apply true -RebootAfter true
 
 .NOTES
-    Altec Solutions Group. Version 1.0.0, 2026-12-10.
+    Altec Solutions Group. Version 1.1.0, 2026-12-10.
     Based on axoncs/IIS2heal Remediate-CVE-2026-142748.ps1 2.2 (MIT).
     Settings resolve in this order: command-line parameter, NinjaOne script variable, default.
     Windows PowerShell 5.1, run as administrator or SYSTEM. ASCII only.
@@ -78,6 +81,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
+#include lib/Guard.ps1
 #include lib/Common.ps1
 #include lib/PatchData.ps1
 #include lib/NetCheck.ps1
@@ -102,7 +106,7 @@ try {
 
     $facts = Get-AltecFacts
     $net   = Get-AltecNetStatus -Facts $facts
-    Write-Output (Get-AltecNetLine $facts $net)
+    Write-Output ((Get-AltecNetLine $facts $net) -replace '^RESULT:', 'CHECK:')   # only the last line of a run starts with RESULT:
     Show-AltecNetStatus $net
     $final = $net.Status
 

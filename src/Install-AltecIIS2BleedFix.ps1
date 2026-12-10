@@ -11,8 +11,13 @@
 
       Server 2019  KB5134640  865 MB    fixed build 17763.9623
       Server 2022  KB5133464  589 MB    fixed build 20348.6016
-      Server 2025  KB5043080  checkpoint update (September 2024), only if the server is below 26100.1742
-                   KB5134635  about 2.5 GB with the checkpoint; fixed build 26100.34029
+      Server 2025  KB5043080  509 MB    checkpoint update (September 2024), only if the server is below 26100.1742.
+                                        It needs a restart of its own; run this script again afterwards.
+                   KB5134635  1983 MB   fixed build 26100.34029
+
+    Microsoft requires the July 8, 2025 cumulative update or later before the December update installs
+    (2019: build 17763.7558, 2022: build 20348.3932). An older server reports REVIEW and nothing is installed:
+    bring it up to date through NinjaOne patching first.
 
     Server 2016 and Server 23H2 are not on Microsoft's affected list for this CVE; the script reports OUT_OF_SCOPE.
 
@@ -39,7 +44,8 @@
     REBOOT_REQUIRED   2     installed; restart needed, then run the check
     OUT_OF_SCOPE      3     not Windows Server 2019-2025
     ERROR             4     could not run: not administrator, not enough disk space, bad download address
-    REVIEW            5     the update is listed as installed but is not in effect; check by hand
+    REVIEW            5     the update is listed as installed but is not in effect, or the server is too far
+                            behind for this update (see above); check by hand
     FAILED            7     a download, verification or install failed
 
 .PARAMETER Apply
@@ -63,7 +69,7 @@
     .\Install-AltecIIS2BleedFix.ps1 -Apply true -RebootAfter true -RebootDelaySeconds 600
 
 .NOTES
-    Altec Solutions Group. Version 1.0.0, 2026-12-10.
+    Altec Solutions Group. Version 1.1.0, 2026-12-10.
     Based on axoncs/IIS2heal Remediate-CVE-2026-145705.ps1 1.1 (MIT).
     Settings resolve in this order: command-line parameter, NinjaOne script variable, default.
     Windows PowerShell 5.1, run as administrator or SYSTEM. ASCII only.
@@ -83,6 +89,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
+#include lib/Guard.ps1
 #include lib/Common.ps1
 #include lib/PatchData.ps1
 #include lib/ConfigScan.ps1
@@ -108,7 +115,7 @@ try {
 
     $facts = Get-AltecFacts
     $os    = Get-AltecOsStatus -Facts $facts -SkipExposure
-    Write-Output (Get-AltecOsLine $facts $os)
+    Write-Output ((Get-AltecOsLine $facts $os) -replace '^RESULT:', 'CHECK:')   # only the last line of a run starts with RESULT:
     Show-AltecOsStatus $os
     $final = $os.Status
 

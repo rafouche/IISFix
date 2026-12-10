@@ -14,8 +14,9 @@
       3. The version-specific KB in the installed-updates list.
       4. Pending reboot. An installed update whose files are still old is not in effect yet.
 
-    Do NOT look for KB5139776 (Server 2022) or KB5139772 (Server 2019). Those only drive the Windows Update
-    offer and are not expected to show as installed. The KBs that actually install:
+    Do NOT look for KB5139776 (Server 2022) or KB5139772 (Server 2019). Microsoft publishes those as the
+    parent articles; the updates that install are the version-specific KBs below, so the parent number is
+    not expected in the installed-updates list:
 
       Server 2025   .NET 3.5 + 4.8.1   KB5137282
       Server 2022   .NET 3.5 + 4.8.1   KB5137284        .NET 3.5 + 4.8     KB5137287
@@ -43,7 +44,7 @@
     .\Test-AltecNemesIISFix.ps1 -ResultField iisFixNemesiis
 
 .NOTES
-    Altec Solutions Group. Version 1.0.0, 2026-12-10.
+    Altec Solutions Group. Version 1.1.0, 2026-12-10.
     Based on axoncs/IIS2heal Verify-CVE-2026-142748.ps1 2.0 (MIT).
     Settings resolve in this order: command-line parameter, NinjaOne script variable, default.
     Windows PowerShell 5.1, 32- or 64-bit host. ASCII only.
@@ -56,6 +57,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 
+#include lib/Guard.ps1
 #include lib/Common.ps1
 #include lib/PatchData.ps1
 #include lib/NetCheck.ps1
