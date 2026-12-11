@@ -1,21 +1,20 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Offline self-test for the Altec IIS fix scripts. Changes nothing and needs no network.
+    Offline self-test for Invoke-AltecIISFix.ps1. Changes nothing and needs no network.
 
 .DESCRIPTION
-    Run this on any Windows machine with Windows PowerShell 5.1 after editing src\ or the patch data.
-    It also runs under PowerShell 7 on Windows, Linux or macOS (used for checks during development), but
-    only a run under Windows PowerShell 5.1 proves the scripts parse on the version they target.
-      1. Parses every script with the real PowerShell parser and checks it is ASCII only, has Windows
-         line endings, uses no PowerShell 7-only syntax, and that the scripts in the repository root
-         match what build\Build.ps1 would produce from src\.
-      2. Loads the function libraries and checks the decision logic with made-up inputs
-         (which KB a server needs, PATCHED / NOT_PATCHED / REBOOT_REQUIRED / REVIEW, wusa exit codes,
-         download address rules, web.config machineKey handling).
+    Run this on any Windows machine with Windows PowerShell 5.1 after editing the script or its patch data.
+    It also runs under PowerShell 7 on Windows, Linux or macOS, but only a run under Windows PowerShell 5.1
+    proves the script parses on the version it targets.
+      1. Parses the script with the real PowerShell parser and checks it is ASCII only, has Windows line
+         endings, uses no PowerShell 7-only syntax and carries the last-resort error guard.
+      2. Loads the script's functions and data (the main part is not run) and checks the decision logic
+         with made-up inputs: Mode names, which KB a server needs, the result for each kind of evidence,
+         wusa exit codes, download address rules, web.config machineKey handling.
     It writes one temporary web.config in the temp folder and deletes it. It does not test anything that
-    touches the system: registry reads, file version scans, downloads,
-    wusa, iisreset. Those need a run on a test server.
+    touches the system: registry reads, file version scans, downloads, wusa, iisreset. Those need the
+    lab run in tests\LAB-TEST.md.
 
     Exit 0 = all checks passed. Exit 1 = at least one check failed.
 
@@ -73,49 +72,24 @@ foreach ($f in $files) {
     foreach ($t in $toks)  { Write-Output "      line $($t.Extent.StartLineNumber): $($t.Text)" }
 }
 
-# The stand-alone scripts in the repository root must be exactly what the build makes from src
-$srcDir    = Join-Path $root 'src'
-$templates = @(Get-ChildItem -LiteralPath $srcDir -Filter '*.ps1' -File)
-Assert-AltecEqual 'build: six templates' 6 $templates.Count
-foreach ($template in $templates) {
-    $out   = New-Object System.Collections.Generic.List[string]
-    $first = $true
-    foreach ($line in [System.IO.File]::ReadAllLines($template.FullName)) {
-        if ($line -match '^#include\s+(\S+)\s*$') {
-            $part = $srcDir
-            foreach ($piece in ($Matches[1] -split '[\\/]')) { $part = Join-Path $part $piece }
-            foreach ($partLine in [System.IO.File]::ReadAllLines($part)) { $out.Add($partLine) }
-        } else {
-            $out.Add($line)
-        }
-        if ($first) {
-            $out.Add('# GENERATED FILE. Edit src\ and run build\Build.ps1; do not edit this copy.')
-            $out.Add('')
-            $first = $false
-        }
-    }
-    $expected = ($out -join "`r`n") + "`r`n"
-    $builtPath = Join-Path $root $template.Name
-    $actual = ''
-    if (Test-Path -LiteralPath $builtPath) { $actual = [System.IO.File]::ReadAllText($builtPath, [System.Text.Encoding]::ASCII) }
-    Assert-AltecEqual "build: root copy is current: $($template.Name)" $true ($expected -ceq $actual)
-
-    # Every stand-alone script carries the last-resort error guard (unhandled error = exit 4, never PowerShell's exit 1)
-    $tokens = $null
-    $errors = $null
-    $ast    = [System.Management.Automation.Language.Parser]::ParseInput($actual, [ref]$tokens, [ref]$errors)
-    Assert-AltecEqual "error guard present: $($template.Name)" $true ([bool]$ast.Find({ param($n) $n -is [System.Management.Automation.Language.TrapStatementAst] }, $false))
-}
+# The script carries the last-resort error guard (an unhandled error = exit 4, never PowerShell's own exit 1)
+$scriptPath = Join-Path $root 'Invoke-AltecIISFix.ps1'
+$tokens = $null
+$errors = $null
+$scriptAst = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$errors)
+Assert-AltecEqual 'error guard present' $true ([bool]$scriptAst.Find({ param($n) $n -is [System.Management.Automation.Language.TrapStatementAst] }, $false))
+Assert-AltecEqual 'one script in the repository root' 1 (@(Get-ChildItem -LiteralPath $root -Filter '*.ps1' -File).Count)
 
 # ---------------- 2. logic ----------------
-$lib = Join-Path (Join-Path $root 'src') 'lib'
-. (Join-Path $lib 'Common.ps1')
-. (Join-Path $lib 'PatchData.ps1')
-. (Join-Path $lib 'NetCheck.ps1')
-. (Join-Path $lib 'ConfigScan.ps1')
-. (Join-Path $lib 'OsCheck.ps1')
-. (Join-Path $lib 'Installer.ps1')
-. (Join-Path $lib 'KeyRotation.ps1')
+# Load the script's functions and its $Altec... data tables without running its main part
+$parts = New-Object System.Collections.Generic.List[string]
+foreach ($st in $scriptAst.EndBlock.Statements) {
+    $isFunction = $st -is [System.Management.Automation.Language.FunctionDefinitionAst]
+    $isData     = ($st -is [System.Management.Automation.Language.AssignmentStatementAst]) -and ($st.Left.Extent.Text -like '$Altec*')
+    if ($isFunction -or $isData) { $parts.Add($st.Extent.Text) }
+}
+Assert-AltecEqual 'loader: functions and data found' $true ($parts.Count -gt 50)
+. ([scriptblock]::Create(($parts -join "`r`n")))
 
 # settings: parameter, then environment variable, then default
 $env:AltecSelfTestSetting = 'fromEnv'
@@ -131,10 +105,27 @@ Assert-AltecEqual 'int: number'  600    (ConvertTo-AltecInt '600' 300)
 Assert-AltecEqual 'int: junk'    300    (ConvertTo-AltecInt 'abc' 300)
 
 # every status has an exit code, and the action-needed ones are not 0
-foreach ($s in 'PATCHED','DONE','COMPLETE','ALREADY_DONE','REPORT_ONLY','NOT_PATCHED','REBOOT_REQUIRED','OUT_OF_SCOPE','ERROR','REVIEW','KEYS_TO_REVIEW','FAILED','BLOCKED') {
+foreach ($s in 'COMPLETE','NOT_PATCHED','REBOOT_REQUIRED','OUT_OF_SCOPE','ERROR','REVIEW','KEYS_TO_REVIEW','FAILED') {
     Assert-AltecEqual "exit code exists: $s" $true ($AltecExitCodes.ContainsKey($s))
 }
-Assert-AltecEqual 'exit code: NOT_PATCHED' 1 $AltecExitCodes['NOT_PATCHED']
+Assert-AltecEqual 'exit code: NOT_PATCHED' 10 $AltecExitCodes['NOT_PATCHED']
+Assert-AltecEqual 'exit code: COMPLETE'    0  $AltecExitCodes['COMPLETE']
+Assert-AltecEqual 'exit code: 1 is never used (PowerShell uses it for its own failures)' $false ($AltecExitCodes.Values -contains 1)
+Assert-AltecEqual 'exit code: only COMPLETE is 0' 1 (@($AltecExitCodes.Values | Where-Object { $_ -eq 0 }).Count)
+
+# Mode: the only way to allow a change
+Assert-AltecEqual 'mode: Report allows nothing'       0 (@((ConvertTo-AltecActionList 'Report').Actions).Count)
+Assert-AltecEqual 'mode: Patch'                       'InstallNetFix InstallOsFix' ((ConvertTo-AltecActionList 'patch').Actions -join ' ')
+Assert-AltecEqual 'mode: Patch does not restart'      $false ((ConvertTo-AltecActionList 'Patch').Actions -contains 'Reboot')
+Assert-AltecEqual 'mode: Patch does not rotate'       $false ((ConvertTo-AltecActionList 'Patch').Actions -contains 'RotateKeys')
+Assert-AltecEqual 'mode: PatchAndRestart'             'InstallNetFix InstallOsFix Reboot' ((ConvertTo-AltecActionList ' PatchAndRestart ').Actions -join ' ')
+Assert-AltecEqual 'mode: RotateKeys only rotates'     'RotateKeys' ((ConvertTo-AltecActionList 'RotateKeys').Actions -join ' ')
+Assert-AltecEqual 'mode: name is normalised'          'PatchAndRestart' (ConvertTo-AltecActionList 'patchandrestart').Mode
+foreach ($bad in 'Install', 'Patch,RotateKeys', 'true', '') {
+    $threw = $false
+    try { $null = ConvertTo-AltecActionList $bad } catch { $threw = $true }
+    Assert-AltecEqual "mode: '$bad' is refused" $true $threw
+}
 Assert-AltecEqual 'exit code: FAILED'      7 $AltecExitCodes['FAILED']
 
 # NemesIIS plan: which KB each server needs
@@ -192,7 +183,7 @@ Assert-AltecEqual 'net status: all OK'           'PATCHED'         (Resolve-Alte
 Assert-AltecEqual 'net status: one missing'      'NOT_PATCHED'     (Resolve-AltecNetStatus -States @('OK', 'MISSING') -RebootPending $true)
 Assert-AltecEqual 'net status: review'           'REVIEW'          (Resolve-AltecNetStatus -States @('OK', 'REVIEW') -RebootPending $false)
 Assert-AltecEqual 'net status: needs reboot'     'REBOOT_REQUIRED' (Resolve-AltecNetStatus -States @('NEEDS_REBOOT') -RebootPending $true)
-Assert-AltecEqual 'net status: OK, reboot flag'  'REBOOT_REQUIRED' (Resolve-AltecNetStatus -States @('OK') -RebootPending $true)
+Assert-AltecEqual 'net status: fixed, unrelated restart pending' 'PATCHED' (Resolve-AltecNetStatus -States @('OK') -RebootPending $true)
 
 # IIS2Bleed states
 Assert-AltecEqual 'os: at fixed build'   'OK'           (Resolve-AltecOsState -Ubr 6016 -FixUbr 6016 -Hotpatched $false -HotpatchKB '' -KBListed $false -RebootPending $false)
@@ -202,7 +193,8 @@ Assert-AltecEqual 'os: below, KB only'   'REVIEW'       (Resolve-AltecOsState -U
 Assert-AltecEqual 'os: hotpatched'       'OK (hotpatch KB5134633)' (Resolve-AltecOsState -Ubr 33917 -FixUbr 34029 -Hotpatched $true -HotpatchKB 'KB5134633' -KBListed $false -RebootPending $false)
 Assert-AltecEqual 'os status: missing'   'NOT_PATCHED'     (Resolve-AltecOsStatus -State 'MISSING' -RebootPending $false)
 Assert-AltecEqual 'os status: ok'        'PATCHED'         (Resolve-AltecOsStatus -State 'OK' -RebootPending $false)
-Assert-AltecEqual 'os status: ok+reboot' 'REBOOT_REQUIRED' (Resolve-AltecOsStatus -State 'OK' -RebootPending $true)
+Assert-AltecEqual 'os status: fixed, unrelated restart pending' 'PATCHED' (Resolve-AltecOsStatus -State 'OK' -RebootPending $true)
+Assert-AltecEqual 'os status: needs reboot' 'REBOOT_REQUIRED' (Resolve-AltecOsStatus -State 'NEEDS_REBOOT' -RebootPending $true)
 
 # patch data: every download address passes the address rules; anything else is refused
 $allPackages = @()
@@ -283,6 +275,12 @@ Assert-AltecEqual 'rotate Replace: key changed'               $false ($newA.GetA
 Assert-AltecEqual 'rotate Replace: validationKey is 64 bytes' 128    ($newA.GetAttribute('validationKey').Length)
 Assert-AltecEqual 'rotate Replace: AES key is 32 bytes'       64     ($newA.GetAttribute('decryptionKey').Length)
 Assert-AltecEqual 'rotate Replace: shared key stays shared'   ($newA.GetAttribute('validationKey')) ($newB.GetAttribute('validationKey'))
+$iso = New-Object System.Xml.XmlDocument
+$iso.LoadXml('<configuration><system.web><machineKey validationKey="AAAA,IsolateApps" decryptionKey="BBBB" /></system.web></configuration>')
+$null = Update-AltecMachineKeyDoc -Doc $iso -KeyMode 'Replace' -KeyMap @{}
+$isoKey = $iso.SelectSingleNode('//machineKey')
+Assert-AltecEqual 'rotate Replace: IsolateApps modifier kept' $true  ($isoKey.GetAttribute('validationKey') -match '^[0-9A-F]{128},IsolateApps$')
+Assert-AltecEqual 'rotate Replace: no modifier added'         $true  ($isoKey.GetAttribute('decryptionKey') -match '^[0-9A-F]{64}$')
 
 $enc = New-Object System.Xml.XmlDocument
 $enc.LoadXml('<configuration><system.web><machineKey configProtectionProvider="RsaProtectedConfigurationProvider"><EncryptedData /></machineKey></system.web></configuration>')
@@ -334,6 +332,121 @@ Assert-AltecEqual 'config list: environment variable expanded'     'D:\Sites\v\w
 $pools = @(Get-AltecAppPoolAccount $appHost)
 Assert-AltecEqual 'app pools: count' 2 $pools.Count
 Assert-AltecEqual 'app pools: NetworkService SID' 'S-1-5-20' $pools[1].Sid
+
+# ---------------- 3. the run itself, with the system parts replaced by stand-ins ----------------
+# The main part of the script is run for real; only the functions that touch Windows are swapped for stand-ins
+# that return a chosen answer and count how often they were called. Nothing is installed, restarted or rotated.
+$lastFunctionLine = 0
+foreach ($st in $scriptAst.EndBlock.Statements) {
+    if ($st -is [System.Management.Automation.Language.FunctionDefinitionAst]) { $lastFunctionLine = $st.Extent.EndLineNumber }
+}
+$mainParts = New-Object System.Collections.Generic.List[string]
+foreach ($st in $scriptAst.EndBlock.Statements) {
+    if ($st.Extent.StartLineNumber -gt $lastFunctionLine) { $mainParts.Add($st.Extent.Text) }
+}
+$mainBlock = [scriptblock]::Create(($mainParts -join "`r`n"))
+
+function Invoke-TestRun {
+    param([string]$Mode, [string[]]$TNet, [string[]]$TOs, [bool]$TPending, [string]$TNetInstall = 'REBOOT_REQUIRED', [string]$TOsInstall = 'REBOOT_REQUIRED', [string]$TRotation = 'REPORT_ONLY')
+    $script:t = [pscustomobject]@{ Status = ''; Line = ''; Field = ''; NetInstalls = 0; OsInstalls = 0; Reboots = 0; Rotations = 0; RotationApply = $false; NetCalls = 0; OsCalls = 0 }
+    $ResultField = ''; $RebootDelaySeconds = ''; $KeyMode = ''; $Force = ''; $WorkDir = 'W:\work'
+    $null = $ResultField, $RebootDelaySeconds, $KeyMode, $Force, $WorkDir
+
+    function Test-AltecAdmin { return $true }
+    function Write-AltecStatus { param($Text) }
+    function Get-AltecFacts { return [pscustomobject]@{ Build = 20348; Ubr = 5000; OsName = 'Server 2022'; RebootPending = $TPending; RebootFlags = @(); LastBoot = $null; Net4Line = '4.8'; IsServer = $true } }
+    function Get-AltecNetStatus { param($Facts) $i = [math]::Min($script:t.NetCalls, $TNet.Count - 1); $script:t.NetCalls++; return [pscustomobject]@{ Status = $TNet[$i]; Checks = @(); NetText = '.NET 4.8'; Indicators = @() } }
+    function Get-AltecOsStatus  { param($Facts, [switch]$SkipExposure) $i = [math]::Min($script:t.OsCalls, $TOs.Count - 1); $script:t.OsCalls++; return [pscustomobject]@{ Status = $TOs[$i]; Covered = ($TOs[$i] -ne 'OUT_OF_SCOPE'); Checks = @(); Http = $null; KeyItems = @() } }
+    function Show-AltecNetStatus { param($TNet) }
+    function Show-AltecOsStatus { param($TOs) }
+    function Show-AltecInstallResult { param($Install) }
+    function Show-AltecRotation { param($TRotation) }
+    function Install-AltecUpdateSet {
+        param($Packages, $Facts, $Apply, $WorkDir, $NeedFreeGB)
+        if ($WorkDir -like '*NemesIIS') { $script:t.NetInstalls++; return [pscustomobject]@{ Status = $TNetInstall; Detail = 'stand-in' } }
+        $script:t.OsInstalls++
+        return [pscustomobject]@{ Status = $TOsInstall; Detail = 'stand-in' }
+    }
+    function Request-AltecReboot { param($DelaySeconds, $Reason) $script:t.Reboots++; return 0 }
+    function Invoke-AltecKeyRotation {
+        param($Facts, $Apply, $KeyMode, $Force, $BackupRoot)
+        $script:t.Rotations++; $script:t.RotationApply = $Apply
+        return [pscustomobject]@{ Status = $TRotation; Detail = 'stand-in'; Gate = ''; KeyMode = $KeyMode; KeyCount = 1; ManualKeyCount = 0; PwdCount = 1 }
+    }
+    function Complete-AltecRun { param($Status, $Line, $FieldText, $ResultField) $script:t.Status = $Status; $script:t.Line = $Line; $script:t.Field = $FieldText }
+
+    $null = . $mainBlock
+    return $script:t
+}
+
+$run = Invoke-TestRun -Mode '' -TNet 'NOT_PATCHED' -TOs 'NOT_PATCHED'
+Assert-AltecEqual 'run: default mode, unpatched = NOT_PATCHED'  'NOT_PATCHED' $run.Status
+Assert-AltecEqual 'run: default mode installs nothing'          0 ($run.NetInstalls + $run.OsInstalls + $run.Reboots + $run.Rotations)
+Assert-AltecEqual 'run: custom field starts with the result'    $true ($run.Field -like 'NOT_PATCHED | Server 2022 20348.5000 | *')
+Assert-AltecEqual 'run: result line format'                     $true ($run.Line -like 'RESULT: NOT_PATCHED | Host: * | NemesIIS: NOT_PATCHED | IIS2Bleed: NOT_PATCHED | keys: - | *Mode = Patch*')
+
+$run = Invoke-TestRun -Mode 'Patch' -TNet 'NOT_PATCHED' -TOs 'NOT_PATCHED'
+Assert-AltecEqual 'run: Patch installs both fixes'              '1 1' "$($run.NetInstalls) $($run.OsInstalls)"
+Assert-AltecEqual 'run: Patch ends REBOOT_REQUIRED'             'REBOOT_REQUIRED' $run.Status
+Assert-AltecEqual 'run: Patch never restarts'                   0 $run.Reboots
+Assert-AltecEqual 'run: Patch never rotates'                    0 $run.Rotations
+
+$run = Invoke-TestRun -Mode 'PatchAndRestart' -TNet 'NOT_PATCHED' -TOs 'NOT_PATCHED'
+Assert-AltecEqual 'run: PatchAndRestart schedules one restart'  1 $run.Reboots
+Assert-AltecEqual 'run: PatchAndRestart ends REBOOT_REQUIRED'   'REBOOT_REQUIRED' $run.Status
+
+$run = Invoke-TestRun -Mode 'Patch' -TNet 'NOT_PATCHED' -TOs 'NOT_PATCHED' -TPending $true
+Assert-AltecEqual 'run: restart already pending = install nothing' 0 ($run.NetInstalls + $run.OsInstalls)
+Assert-AltecEqual 'run: restart already pending = REBOOT_REQUIRED' 'REBOOT_REQUIRED' $run.Status
+
+$run = Invoke-TestRun -Mode 'Report' -TNet 'NOT_PATCHED' -TOs 'PATCHED' -TPending $true
+Assert-AltecEqual 'run: Report with restart pending and a fix missing' 'REBOOT_REQUIRED' $run.Status
+
+$run = Invoke-TestRun -Mode 'Report' -TNet 'PATCHED' -TOs 'PATCHED' -TPending $true -TRotation 'REPORT_ONLY'
+Assert-AltecEqual 'run: patched server with an unrelated restart pending is COMPLETE' 'COMPLETE' $run.Status
+
+$run = Invoke-TestRun -Mode 'Patch' -TNet 'NOT_PATCHED', 'PATCHED' -TOs 'PATCHED' -TNetInstall 'DONE' -TRotation 'REPORT_ONLY'
+Assert-AltecEqual 'run: only the missing fix is installed'      '1 0' "$($run.NetInstalls) $($run.OsInstalls)"
+Assert-AltecEqual 'run: fix that needs no restart = COMPLETE'   'COMPLETE' $run.Status
+
+$run = Invoke-TestRun -Mode 'Patch' -TNet 'NOT_PATCHED' -TOs 'NOT_PATCHED' -TNetInstall 'FAILED'
+Assert-AltecEqual 'run: failed install = FAILED'                'FAILED' $run.Status
+Assert-AltecEqual 'run: nothing more is installed after a failure' 0 $run.OsInstalls
+
+$run = Invoke-TestRun -Mode 'Patch' -TNet 'PATCHED' -TOs 'PATCHED' -TRotation 'KEYS_TO_REVIEW'
+Assert-AltecEqual 'run: Patch on a patched server installs nothing' 0 ($run.NetInstalls + $run.OsInstalls)
+Assert-AltecEqual 'run: keys found = KEYS_TO_REVIEW'            'KEYS_TO_REVIEW' $run.Status
+Assert-AltecEqual 'run: Patch does not apply the rotation'      $false $run.RotationApply
+
+$run = Invoke-TestRun -Mode 'RotateKeys' -TNet 'PATCHED' -TOs 'PATCHED' -TRotation 'DONE'
+Assert-AltecEqual 'run: RotateKeys applies the rotation'        $true $run.RotationApply
+Assert-AltecEqual 'run: rotated = COMPLETE'                     'COMPLETE' $run.Status
+
+$run = Invoke-TestRun -Mode 'RotateKeys' -TNet 'NOT_PATCHED' -TOs 'NOT_PATCHED'
+Assert-AltecEqual 'run: RotateKeys on an unpatched server does nothing' 0 ($run.NetInstalls + $run.OsInstalls + $run.Rotations)
+Assert-AltecEqual 'run: RotateKeys on an unpatched server = NOT_PATCHED' 'NOT_PATCHED' $run.Status
+
+$run = Invoke-TestRun -Mode 'RotateKeys' -TNet 'PATCHED' -TOs 'PATCHED' -TRotation 'FAILED'
+Assert-AltecEqual 'run: failed rotation = FAILED'               'FAILED' $run.Status
+
+$run = Invoke-TestRun -Mode 'Report' -TNet 'PATCHED' -TOs 'OUT_OF_SCOPE'
+Assert-AltecEqual 'run: Server 2016 patched = COMPLETE, no rotation' 'COMPLETE 0' "$($run.Status) $($run.Rotations)"
+
+$run = Invoke-TestRun -Mode 'Patch' -TNet 'OUT_OF_SCOPE' -TOs 'OUT_OF_SCOPE'
+Assert-AltecEqual 'run: not a covered server = OUT_OF_SCOPE'    'OUT_OF_SCOPE' $run.Status
+Assert-AltecEqual 'run: out of scope installs nothing'          0 ($run.NetInstalls + $run.OsInstalls)
+
+$run = Invoke-TestRun -Mode 'Patch' -TNet 'REVIEW' -TOs 'NOT_PATCHED'
+Assert-AltecEqual 'run: REVIEW stops before any install'        'REVIEW 0' "$($run.Status) $($run.NetInstalls + $run.OsInstalls)"
+
+$run = Invoke-TestRun -Mode 'InstallEverything' -TNet 'NOT_PATCHED' -TOs 'NOT_PATCHED'
+Assert-AltecEqual 'run: unknown Mode = ERROR'                   'ERROR' $run.Status
+Assert-AltecEqual 'run: unknown Mode does nothing'              0 ($run.NetCalls + $run.NetInstalls + $run.OsInstalls + $run.Reboots + $run.Rotations)
+
+# every result the run can end with has an exit code
+foreach ($s in 'COMPLETE','NOT_PATCHED','REBOOT_REQUIRED','OUT_OF_SCOPE','ERROR','REVIEW','KEYS_TO_REVIEW','FAILED') {
+    Assert-AltecEqual "exit code is a number: $s" $true ($AltecExitCodes[$s] -is [int])
+}
 
 # ---------------- result ----------------
 Write-Output ''

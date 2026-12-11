@@ -1,118 +1,136 @@
 #Requires -Version 5.1
-# GENERATED FILE. Edit src\ and run build\Build.ps1; do not edit this copy.
-
 <#
 .SYNOPSIS
-    Altec: one script for the December 2026 IIS flaws. Checks the NemesIIS (CVE-2026-142748) and IIS2Bleed
-    (CVE-2026-145705) fixes, installs them when allowed, then reports on ASP.NET machine keys and rotates
-    them when allowed. Run it again after each restart until it reports COMPLETE.
+    Altec: the one script for the December 2026 IIS flaws on Windows Server.
+    NemesIIS (CVE-2026-142748, .NET Framework) and IIS2Bleed (CVE-2026-145705, HTTP.sys).
 
 .DESCRIPTION
-    REPORT ONLY BY DEFAULT. It changes nothing unless an action is named in AllowedActions.
-    Stand-alone: everything it needs is in this one file. The only downloads are Microsoft update packages
-    from the Microsoft Update Catalog, and only when an install action is allowed.
+    REPORT ONLY BY DEFAULT. Run it once to see what a server needs, then run it again with a Mode that
+    allows the change. Every run writes a one-line summary to a NinjaOne custom field.
 
-    AllowedActions is a comma-separated list. These are the only actions the script can take:
-      InstallNetFix   install the .NET Framework update for NemesIIS
-      InstallOsFix    install the Windows cumulative update for IIS2Bleed
-      Reboot          schedule a restart (with a warning to signed-in users) when an update needs one
-      RotateKeys      rotate ASP.NET machine keys once both fixes are in effect
-    Empty or None = report only. An unknown name stops the script before anything runs.
+    Mode              What the script may do
+    Report (default)  Nothing. Checks both fixes and lists machine keys and passwords in web.config.
+    Patch             Install the Microsoft updates this server is missing. No restart.
+    PatchAndRestart   The same, then schedule a restart (with a warning to signed-in users) if one is needed.
+    RotateKeys        Rotate ASP.NET machine keys. Only works once both fixes are in effect.
+    Any other Mode stops the script before anything runs.
 
-    Each run does the next step that is due, then stops:
-      1. NemesIIS: check; if not patched and InstallNetFix is allowed, install and check again.
-      2. IIS2Bleed: check; if not patched and InstallOsFix is allowed, install and check again.
-         Server 2016 and 23H2 are not affected by IIS2Bleed; the step passes there.
-      3. Restart: if a fix needs one, schedule it when Reboot is allowed; otherwise report REBOOT_REQUIRED.
-      4. Machine keys: once both fixes are in effect, report what is in web.config. Rotate only when
-         RotateKeys is allowed. See Invoke-AltecIISKeyRotation.ps1 for what rotation does and its side effects.
+    Normal use:
+      1. Run with Mode = Report on every server. Read the custom field.
+      2. NOT_PATCHED: run again with Mode = Patch (or PatchAndRestart inside a maintenance window).
+      3. REBOOT_REQUIRED: restart, then run Report again.
+      4. KEYS_TO_REVIEW: decide with the senior engineer, then run with Mode = RotateKeys.
+      5. COMPLETE: done.
 
     Result            Exit  Meaning / next step
-    COMPLETE          0     both fixes in effect; keys rotated, or nothing in web.config that needs it
-    NOT_PATCHED       1     a fix is missing and its install action is not allowed
+    COMPLETE          0     both fixes in effect; nothing in web.config left to deal with
     REBOOT_REQUIRED   2     restart (or wait for the scheduled restart), then run this again
-    OUT_OF_SCOPE      3     not Windows Server 2016-2025
-    ERROR             4     could not run (not administrator, unknown action, disk space, bad setting)
-    REVIEW            5     a result needs a person
-    KEYS_TO_REVIEW    6     both fixes in effect; web.config holds a machineKey or passwords. Allow RotateKeys
-                            if the server faced the internet while unpatched; change the passwords by hand
-    FAILED            7     an install or the rotation failed; see the step output
+    OUT_OF_SCOPE      3     not Windows Server 2016, 2019, 2022 or 2025
+    ERROR             4     could not run (not administrator, unknown Mode, disk space, unexpected error)
+    REVIEW            5     a result needs a person; read the output
+    KEYS_TO_REVIEW    6     both fixes in effect; web.config holds a machineKey or passwords
+    FAILED            7     an install or the rotation failed; read the output
+    NOT_PATCHED       10    a fix is missing; run again with Mode = Patch
+    Exit 1 is never used: it is what PowerShell returns when the script itself could not start.
 
-.PARAMETER AllowedActions
-    Comma-separated: InstallNetFix, InstallOsFix, Reboot, RotateKeys. Default: none (report only).
-    NinjaOne script variable: allowedActions
+    What Patch installs, from the Microsoft Update Catalog only (HTTPS, SHA-1 checked, then wusa):
+      Server 2016  KB5134638 (servicing stack), KB5134786 (OS update), KB5137295 (only with .NET 4.8)
+      Server 2019  KB5137289 (.NET 4.8) or KB5137290 (.NET 4.7.2), and KB5134640 (OS update)
+      Server 2022  KB5137284 (.NET 4.8.1) or KB5137287 (.NET 4.8), and KB5133464 (OS update)
+      Server 2025  KB5137282 (.NET 4.8.1), and KB5134635 (OS update; checkpoint KB5043080 first if needed)
+    Server 2016 is not affected by IIS2Bleed. A server that is not yet at the July 2025 update cannot take
+    the December OS update: the result is REVIEW and nothing is installed.
+    Nothing is installed while a restart is already pending: restart first.
+
+    What RotateKeys does: backs up each web.config it changes and each key it removes to
+    <WorkDir>\KeyBackup\<date-time> (Administrators and SYSTEM only), sets machine keys written into
+    web.config to auto-generate (KeyMode = Remove) or to new random keys (KeyMode = Replace), stops IIS,
+    deletes every application pool's auto-generated keys, starts IIS, and records the rotation under
+    HKLM\SOFTWARE\Altec\IISFix. Everyone signed in to the sites is signed out. It never prints a key or
+    a password, never changes a connection-string password, and refuses on SharePoint and Exchange servers.
+
+.PARAMETER Mode
+    Report (default), Patch, PatchAndRestart or RotateKeys. NinjaOne script variable: mode
+.PARAMETER ResultField
+    NinjaOne device custom field (text) for the one-line summary. Default iisFixStatus.
+    NinjaOne script variable: resultField
 .PARAMETER RebootDelaySeconds
     Warning time before a restart. Default 300. NinjaOne script variable: rebootDelaySeconds
 .PARAMETER KeyMode
-    Remove (default) or Replace. Passed to the key rotation. NinjaOne script variable: keyMode
+    Remove (default) or Replace. Only used by RotateKeys. NinjaOne script variable: keyMode
 .PARAMETER Force
-    true rotates keys again after an earlier rotation, or on Server 2016 / 23H2. NinjaOne script variable: force
-.PARAMETER MinFreeGB
-    Overrides the free space required on the system drive before an install. NinjaOne script variable: minFreeGB
+    true rotates keys again after an earlier rotation, or on Server 2016. NinjaOne script variable: force
 .PARAMETER WorkDir
     Folder for downloads, logs and key backups. Default C:\ProgramData\Altec\IISFix. NinjaOne script variable: workDir
-.PARAMETER ResultField
-    Optional NinjaOne device custom field (text) for a one-line summary. NinjaOne script variable: resultField
 
 .EXAMPLE
     .\Invoke-AltecIISFix.ps1
     Report only.
 .EXAMPLE
-    .\Invoke-AltecIISFix.ps1 -AllowedActions 'InstallNetFix,InstallOsFix' -ResultField iisFixStatus
-    Patch, but leave the restart and the keys to a person.
+    .\Invoke-AltecIISFix.ps1 -Mode Patch
 .EXAMPLE
-    .\Invoke-AltecIISFix.ps1 -AllowedActions 'InstallNetFix,InstallOsFix,Reboot' -RebootDelaySeconds 600
+    .\Invoke-AltecIISFix.ps1 -Mode PatchAndRestart -RebootDelaySeconds 600
 
 .NOTES
-    Altec Solutions Group. Version 1.1.0, 2026-12-10.
-    Based on axoncs/IIS2heal Secure-IISServer.ps1 1.4 (MIT). Unlike the original, this script does not
+    Altec Solutions Group. Version 2.0.0, 2026-12-11.
+    Based on axoncs/IIS2heal (MIT, see LICENSE-IIS2heal.txt). Unlike the original, this script does not
     download other scripts at run time.
     Settings resolve in this order: command-line parameter, NinjaOne script variable, default.
     Windows PowerShell 5.1, run as administrator or SYSTEM. ASCII only.
-    NinjaOne script timeout: at least 180 minutes when an install action is allowed.
+    NinjaOne script timeout: at least 180 minutes for Patch and PatchAndRestart.
+    To change a KB, build or download address, edit the "Patch data" block and nothing else.
 #>
 [CmdletBinding()]
 param(
-    [string]$AllowedActions,
+    [string]$Mode,
+    [string]$ResultField,
     [string]$RebootDelaySeconds,
     [string]$KeyMode,
     [string]$Force,
-    [string]$MinFreeGB,
-    [string]$WorkDir,
-    [string]$ResultField
+    [string]$WorkDir
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-#region Last-resort error guard. Not loaded by the self-test.
-
-# An error that no try/catch below handles still ends with a RESULT line and exit 4 (ERROR).
-# Without this, PowerShell would end the script with its own exit code 1, which means NOT_PATCHED here.
+# An error that nothing below handles still ends with a RESULT line and exit 4 (ERROR)
 trap {
     Write-Output "RESULT: ERROR | Host: $env:COMPUTERNAME | unexpected error at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
     exit 4
 }
 
-#endregion
-#region Altec common helpers (shared by every script in this repository; edit in src/lib, then run build/Build.ps1)
+#region Common helpers
 
-# One exit code per result, the same in every script, so a NinjaOne condition means the same thing everywhere.
+# One exit code per result, for NinjaOne conditions. 1 is left unused on purpose: it is what PowerShell
+# itself returns when a script cannot be read or crashes, so it must never mean a real result.
 $AltecExitCodes = @{
-    PATCHED         = 0    # fix in effect
-    DONE            = 0    # action finished, nothing left to do
-    COMPLETE        = 0    # all steps finished
-    ALREADY_DONE    = 0    # keys were rotated on an earlier run
-    REPORT_ONLY     = 0    # nothing found that needs action; nothing changed
-    NOT_PATCHED     = 1    # vulnerable: a fix is missing and was not installed on this run
-    REBOOT_REQUIRED = 2    # fix installed, restart needed before it is in effect
+    COMPLETE        = 0    # both fixes in effect; nothing left to do
+    REBOOT_REQUIRED = 2    # a restart is needed before anything else
     OUT_OF_SCOPE    = 3    # this script does not cover this machine
     ERROR           = 4    # the script could not run
     REVIEW          = 5    # a result needs a person
     KEYS_TO_REVIEW  = 6    # patched, but web.config holds a machineKey or passwords; nothing changed
     FAILED          = 7    # a change was attempted and failed
-    BLOCKED         = 8    # key rotation refused: fix not in effect yet
+    NOT_PATCHED     = 10   # vulnerable: a fix is missing. Run again with Mode = Patch
+}
+
+# The only things this script can change, and the Mode that allows each. Report allows nothing.
+$AltecModes = @{
+    Report          = @()
+    Patch           = @('InstallNetFix', 'InstallOsFix')
+    PatchAndRestart = @('InstallNetFix', 'InstallOsFix', 'Reboot')
+    RotateKeys      = @('RotateKeys')
+}
+
+function ConvertTo-AltecActionList {
+    # Mode name to the list of allowed actions. An unknown Mode stops the script before anything runs.
+    param([string]$Mode)
+    $name = ([string]$Mode).Trim()
+    foreach ($k in $AltecModes.Keys) {
+        if ($k -eq $name) { return [pscustomobject]@{ Mode = $k; Actions = @($AltecModes[$k]) } }
+    }
+    throw "Unknown Mode '$name'. Use one of: Report, Patch, PatchAndRestart, RotateKeys."
 }
 
 function Resolve-AltecSetting {
@@ -249,7 +267,7 @@ function Set-AltecNinjaField {
     if ([string]::IsNullOrWhiteSpace($Field)) { return }
     if ($Text.Length -gt 200) { $Text = $Text.Substring(0, 200) }
     if (-not (Get-Command -Name 'Ninja-Property-Set' -ErrorAction SilentlyContinue)) {
-        Write-Output "Custom field '$Field' not written: Ninja-Property-Set is only available when the NinjaOne agent starts the script."
+        Write-Output "Custom field '$Field' not written: this run was not started by the NinjaOne agent."
         return
     }
     try {
@@ -261,9 +279,11 @@ function Set-AltecNinjaField {
 }
 
 function Complete-AltecRun {
-    # Last call in every script: writes the custom field, then exits with the code for the status.
-    param([string]$Status, [string]$FieldText, [string]$ResultField)
+    # Last call of the script: writes the custom field, prints the RESULT line last, exits with the code for the status.
+    param([string]$Status, [string]$Line, [string]$FieldText, [string]$ResultField)
+    Write-Output ''
     Set-AltecNinjaField -Field $ResultField -Text $FieldText
+    Write-Output $Line
     $code = 4
     if ($AltecExitCodes.ContainsKey($Status)) { $code = $AltecExitCodes[$Status] }
     exit $code
@@ -441,7 +461,8 @@ function Resolve-AltecNetStatus {
     if (-not $States -or $States.Count -eq 0) { return 'OUT_OF_SCOPE' }
     if ($States -contains 'MISSING')          { return 'NOT_PATCHED' }
     if ($States -contains 'REVIEW')           { return 'REVIEW' }
-    if (($States -contains 'NEEDS_REBOOT') -or $RebootPending) { return 'REBOOT_REQUIRED' }
+    # A restart that is pending for some other reason does not make a fixed server unfixed
+    if ($States -contains 'NEEDS_REBOOT')     { return 'REBOOT_REQUIRED' }
     return 'PATCHED'
 }
 
@@ -522,7 +543,7 @@ function Get-AltecNetLine {
 function Show-AltecNetStatus {
     param($Net)
     if ($Net.Status -eq 'OUT_OF_SCOPE') {
-        Write-Output 'This check covers Windows Server 2016, 2019, 2022 and 2025.'
+        Write-Output 'This script covers Windows Server 2016, 2019, 2022 and 2025.'
     }
     if ($Net.Checks.Count -gt 0) {
         $Net.Checks |
@@ -680,7 +701,7 @@ function Resolve-AltecOsStatus {
     param([string]$State, [bool]$RebootPending)
     if ($State -eq 'MISSING') { return 'NOT_PATCHED' }
     if ($State -eq 'REVIEW')  { return 'REVIEW' }
-    if ($State -eq 'NEEDS_REBOOT' -or $RebootPending) { return 'REBOOT_REQUIRED' }
+    if ($State -eq 'NEEDS_REBOOT') { return 'REBOOT_REQUIRED' }
     return 'PATCHED'
 }
 
@@ -737,6 +758,7 @@ function Get-AltecOsStatus {
         Http     = $http
         KeyItems = $items
         KeyCount = @($items | Where-Object { $_.Kind -eq 'explicit' }).Count
+        ManualKeyCount = @($items | Where-Object { $_.Kind -eq 'encrypted' -or $_.Kind -eq 'external' }).Count
         PwdCount = @($items | Where-Object { $_.Kind -eq 'password' }).Count
     }
 }
@@ -951,7 +973,7 @@ function Invoke-AltecWusa {
 
 function Install-AltecUpdateSet {
     # Works through one package list in order.
-    #   -Apply $false  reports what would be installed and changes nothing (status NOT_PATCHED when something is due)
+    #   -Apply $false  lists what would be installed and changes nothing (status NOT_PATCHED when something is due)
     #   -Apply $true   downloads, verifies and installs
     # Status: DONE, REBOOT_REQUIRED, NOT_PATCHED (report only), FAILED, ERROR
     param([object[]]$Packages, $Facts, [bool]$Apply, [string]$WorkDir, [double]$NeedFreeGB)
@@ -1132,7 +1154,9 @@ function Get-AltecAppPoolAccount {
 
 function Invoke-AltecAutoGenValue {
     # Counts the AutoGenKey* values under one registry key. With -Delete $true, records them in $Backup and removes them.
-    param($Root, [string]$SubKey, [bool]$Delete, $Backup, [string]$Source)
+    #   $RecordAs  the key path written to the backup, when it differs from the path the key is opened under
+    param($Root, [string]$SubKey, [bool]$Delete, $Backup, [string]$Source, [string]$RecordAs)
+    if (-not $RecordAs) { $RecordAs = $SubKey }
     $k = $Root.OpenSubKey($SubKey, $Delete)
     if ($null -eq $k) { return 0 }
     try {
@@ -1142,7 +1166,7 @@ function Invoke-AltecAutoGenValue {
                 if ($null -ne $Backup) {
                     $data = $k.GetValue($v)
                     if ($data -is [byte[]]) { $text = [Convert]::ToBase64String($data) } else { $text = [string]$data }
-                    $Backup.Add([pscustomobject]@{ Source = $Source; SubKey = $SubKey; Name = $v; Kind = [string]$k.GetValueKind($v); Data = $text })
+                    $Backup.Add([pscustomobject]@{ Source = $Source; SubKey = $RecordAs; Name = $v; Kind = [string]$k.GetValueKind($v); Data = $text })
                 }
                 $k.DeleteValue($v)
             }
@@ -1196,7 +1220,7 @@ function Invoke-AltecAutoGenKey {
         try {
             foreach ($ver in $versions) {
                 foreach ($sw in @('Software', 'Software\WOW6432Node')) {
-                    $n += Invoke-AltecAutoGenValue -Root $hku -SubKey "$root\$sw\Microsoft\ASP.NET\$ver" -Delete $Delete -Backup $Backup -Source "HKU profile of $Sid"
+                    $n += Invoke-AltecAutoGenValue -Root $hku -SubKey "$root\$sw\Microsoft\ASP.NET\$ver" -Delete $Delete -Backup $Backup -Source "HKU profile of $Sid" -RecordAs "$Sid\$sw\Microsoft\ASP.NET\$ver"
                 }
             }
         } finally {
@@ -1248,8 +1272,11 @@ function Update-AltecMachineKeyDoc {
                 elseif ($alg -match '^\s*DES\s*$')  { $dBytes = 8 }
                 $KeyMap[$tag] = @{ V = (New-AltecHexKey 64); D = (New-AltecHexKey $dBytes) }
             }
-            if ($vSet) { $mk.SetAttribute('validationKey', $KeyMap[$tag].V) }
-            if ($dSet) { $mk.SetAttribute('decryptionKey', $KeyMap[$tag].D) }
+            # keep a modifier the old key carried, such as ,IsolateApps
+            $vTail = [regex]::Match($v, ',.*$').Value
+            $dTail = [regex]::Match($d, ',.*$').Value
+            if ($vSet) { $mk.SetAttribute('validationKey', $KeyMap[$tag].V + $vTail) }
+            if ($dSet) { $mk.SetAttribute('decryptionKey', $KeyMap[$tag].D + $dTail) }
         } else {
             if ($vSet) { $mk.SetAttribute('validationKey', 'AutoGenerate,IsolateApps') }
             if ($dSet) { $mk.SetAttribute('decryptionKey', 'AutoGenerate,IsolateApps') }
@@ -1263,7 +1290,7 @@ function Invoke-AltecKeyRotation {
     # Reports, and with -Apply $true rotates, the ASP.NET machine keys on this server.
     # Status: DONE, ALREADY_DONE, REPORT_ONLY, KEYS_TO_REVIEW, BLOCKED, OUT_OF_SCOPE, FAILED
     param($Facts, [bool]$Apply, [string]$KeyMode, [bool]$Force, [string]$BackupRoot)
-    $r = [pscustomobject]@{ Status = ''; Detail = ''; Gate = ''; KeyMode = $KeyMode; Items = @(); Pools = @(); Backup = ''; KeyCount = 0; PwdCount = 0 }
+    $r = [pscustomobject]@{ Status = ''; Detail = ''; Gate = ''; KeyMode = $KeyMode; Items = @(); Pools = @(); Backup = ''; KeyCount = 0; ManualKeyCount = 0; PwdCount = 0 }
 
     if (-not $Facts.IsServer) {
         $r.Status = 'OUT_OF_SCOPE'; $r.Detail = 'not Windows Server'; return $r
@@ -1293,6 +1320,8 @@ function Invoke-AltecKeyRotation {
     $r.Items    = @(Get-AltecKeyInventory $appHost)
     $r.Pools    = @(Get-AltecAppPoolAccount $appHost)
     $r.KeyCount = @($r.Items | Where-Object { $_.Kind -eq 'explicit' }).Count
+    # Encrypted sections and sections kept in another file cannot be rotated here; they need a person
+    $r.ManualKeyCount = @($r.Items | Where-Object { $_.Kind -eq 'encrypted' -or $_.Kind -eq 'external' }).Count
     $r.PwdCount = @($r.Items | Where-Object { $_.Kind -eq 'password' }).Count
     foreach ($pool in $r.Pools) {
         if (-not $pool.Sid) { $pool.KeysFound = 'account not found'; continue }
@@ -1314,8 +1343,8 @@ function Invoke-AltecKeyRotation {
         return $r
     }
     if (-not $Apply) {
-        $found = 'explicit keys in {0} file(s), passwords in {1} connection string(s), {2} app pool(s); not rotated' -f $explicitFiles.Count, $r.PwdCount, $r.Pools.Count
-        if ($r.KeyCount -gt 0 -or $r.PwdCount -gt 0) { $r.Status = 'KEYS_TO_REVIEW' } else { $r.Status = 'REPORT_ONLY' }
+        $found = 'machine keys in {0} file(s), {1} more to rotate by hand, passwords in {2} connection string(s), {3} app pool(s); not rotated' -f $explicitFiles.Count, $r.ManualKeyCount, $r.PwdCount, $r.Pools.Count
+        if ($r.KeyCount -gt 0 -or $r.ManualKeyCount -gt 0 -or $r.PwdCount -gt 0) { $r.Status = 'KEYS_TO_REVIEW' } else { $r.Status = 'REPORT_ONLY' }
         $r.Detail = $found
         return $r
     }
@@ -1381,6 +1410,7 @@ function Invoke-AltecKeyRotation {
     $key.Close()
     $r.Status = 'DONE'
     $r.Detail = '{0} config file(s) changed ({1}), auto-generated keys cleared for {2} app pool(s); users must sign in again' -f $explicitFiles.Count, $KeyMode, $r.Pools.Count
+    if ($r.ManualKeyCount -gt 0) { $r.Detail += "; $($r.ManualKeyCount) machineKey section(s) are encrypted or in another file: rotate those by hand" }
     return $r
 }
 
@@ -1418,40 +1448,39 @@ function Show-AltecRotation {
 
 # ---------------- main ----------------
 $cfg = @{
-    AllowedActions = Resolve-AltecSetting -Name 'AllowedActions' -Value $AllowedActions -Default ''
-    RebootDelay    = ConvertTo-AltecInt (Resolve-AltecSetting -Name 'RebootDelaySeconds' -Value $RebootDelaySeconds -Default '300') 300
-    KeyMode        = Resolve-AltecSetting -Name 'KeyMode' -Value $KeyMode -Default 'Remove'
-    Force          = ConvertTo-AltecBool (Resolve-AltecSetting -Name 'Force' -Value $Force -Default 'false')
-    MinFreeGB      = ConvertTo-AltecInt (Resolve-AltecSetting -Name 'MinFreeGB' -Value $MinFreeGB -Default '0') 0
-    WorkDir        = Resolve-AltecSetting -Name 'WorkDir' -Value $WorkDir -Default (Join-Path $env:ProgramData 'Altec\IISFix')
-    ResultField    = Resolve-AltecSetting -Name 'ResultField' -Value $ResultField -Default ''
+    Mode        = Resolve-AltecSetting -Name 'Mode' -Value $Mode -Default 'Report'
+    ResultField = Resolve-AltecSetting -Name 'ResultField' -Value $ResultField -Default 'iisFixStatus'
+    RebootDelay = ConvertTo-AltecInt (Resolve-AltecSetting -Name 'RebootDelaySeconds' -Value $RebootDelaySeconds -Default '300') 300
+    KeyMode     = Resolve-AltecSetting -Name 'KeyMode' -Value $KeyMode -Default 'Remove'
+    Force       = ConvertTo-AltecBool (Resolve-AltecSetting -Name 'Force' -Value $Force -Default 'false')
+    WorkDir     = Resolve-AltecSetting -Name 'WorkDir' -Value $WorkDir -Default "$env:ProgramData\Altec\IISFix"
 }
 
-$knownActions = @('InstallNetFix', 'InstallOsFix', 'Reboot', 'RotateKeys')
-$allowed      = New-Object System.Collections.Generic.List[string]
-$missing      = New-Object System.Collections.Generic.List[string]
-$state        = [ordered]@{ NemesIIS = '-'; IIS2Bleed = '-'; Keys = '-' }
-$final        = 'ERROR'
-$detail       = ''
-$needReboot   = $false
+$allowed    = @()
+$state      = [ordered]@{ NemesIIS = '-'; IIS2Bleed = '-'; Keys = '-' }
+$final      = 'ERROR'
+$detail     = ''
+$osText     = ''
+$needReboot = $false
+$notDone    = $false     # a fix is missing and this run did not install it
 
 try {
     # ---- settings ----
-    foreach ($name in ($cfg.AllowedActions -split '[,;\s]+')) {
-        if (-not $name -or $name -eq 'None') { continue }
-        $hit = @($knownActions | Where-Object { $_ -eq $name })
-        if ($hit.Count -eq 0) { throw "Unknown action '$name' in AllowedActions. Allowed: $($knownActions -join ', ')." }
-        if (-not $allowed.Contains($hit[0])) { $allowed.Add($hit[0]) }
-    }
+    $picked   = ConvertTo-AltecActionList $cfg.Mode
+    $cfg.Mode = $picked.Mode
+    $allowed  = @($picked.Actions)
     if     ($cfg.KeyMode -match '^\s*replace\s*$') { $cfg.KeyMode = 'Replace' }
     elseif ($cfg.KeyMode -match '^\s*remove\s*$')  { $cfg.KeyMode = 'Remove' }
     else   { throw "KeyMode must be Remove or Replace (got '$($cfg.KeyMode)')." }
     if (-not (Test-AltecAdmin)) { throw 'Run as administrator or SYSTEM.' }
 
-    if ($allowed.Count -gt 0) { $mode = 'allowed actions: ' + ($allowed -join ', ') } else { $mode = 'REPORT ONLY (no actions allowed)' }
-    Write-AltecStatus "Altec IIS fix, December 2026. Mode: $mode"
+    if ($allowed.Count -gt 0) { $modeText = "$($cfg.Mode) (may do: $($allowed -join ', '))" } else { $modeText = 'Report (changes nothing)' }
+    Write-AltecStatus "Altec IIS fix, December 2026. Mode: $modeText"
 
-    $facts = Get-AltecFacts
+    $facts  = Get-AltecFacts
+    $osText = "$($facts.OsName) $($facts.Build).$($facts.Ubr)"
+    # Nothing is installed on top of a restart that is already waiting: an update may be half applied
+    $pendingAtStart = $facts.RebootPending
 
     do {
         # ---- 1. NemesIIS ----
@@ -1463,16 +1492,18 @@ try {
         Show-AltecNetStatus $net
         $state.NemesIIS = $net.Status
 
-        if ($net.Status -eq 'OUT_OF_SCOPE') { $final = 'OUT_OF_SCOPE'; $detail = 'not Windows Server 2016-2025'; break }
-        if ($net.Status -eq 'REVIEW')       { $final = 'REVIEW'; $detail = 'NemesIIS check says REVIEW'; break }
+        if ($net.Status -eq 'OUT_OF_SCOPE') { $final = 'OUT_OF_SCOPE'; $detail = 'not Windows Server 2016, 2019, 2022 or 2025'; break }
+        if ($net.Status -eq 'REVIEW')       { $final = 'REVIEW'; $detail = 'NemesIIS: an update is listed as installed but its files are still old'; break }
         if ($net.Status -eq 'REBOOT_REQUIRED') { $needReboot = $true }
         if ($net.Status -eq 'NOT_PATCHED') {
-            if ($allowed.Contains('InstallNetFix')) {
+            if ($pendingAtStart) {
+                $needReboot = $true
+            }
+            elseif ($allowed -contains 'InstallNetFix') {
                 $need = [double]$AltecPatch.NetNeedFreeGB[$facts.Build]
-                if ($facts.Build -eq 14393 -and $facts.Ubr -ge $AltecPatch.Net2016LcuUbr) { $need = 1 }
-                if ($cfg.MinFreeGB -gt 0) { $need = [double]$cfg.MinFreeGB }
+                if ($facts.Build -eq 14393 -and $facts.Ubr -ge $AltecPatch.Net2016LcuUbr) { $need = 1 }   # OS update already in
                 Write-AltecStatus 'Installing the NemesIIS fix: usually a few minutes, up to 90 on Server 2016'
-                $install = Install-AltecUpdateSet -Packages $AltecPatch.NetPackages[$facts.Build] -Facts $facts -Apply $true -WorkDir (Join-Path $cfg.WorkDir 'NemesIIS') -NeedFreeGB $need
+                $install = Install-AltecUpdateSet -Packages $AltecPatch.NetPackages[$facts.Build] -Facts $facts -Apply $true -WorkDir "$($cfg.WorkDir)\NemesIIS" -NeedFreeGB $need
                 Show-AltecInstallResult $install
                 $state.NemesIIS = "fix $($install.Status)"
                 $facts = Get-AltecFacts
@@ -1488,7 +1519,7 @@ try {
                     elseif ($net.Status -ne 'PATCHED') { $final = 'REVIEW'; $detail = "NemesIIS still $($net.Status) after the fix"; break }
                 }
             } else {
-                $missing.Add('InstallNetFix')
+                $notDone = $true
             }
         }
 
@@ -1499,24 +1530,25 @@ try {
         Write-Output ((Get-AltecOsLine $facts $os) -replace '^RESULT:', 'CHECK:')
         Show-AltecOsStatus $os
         $state.IIS2Bleed = $os.Status
-        $bleedApplies    = $os.Covered
+        if (-not $os.Covered) { $state.IIS2Bleed = 'not affected' }
+        $bleedApplies = $os.Covered
 
-        if ($os.Status -eq 'REVIEW') { $final = 'REVIEW'; $detail = 'IIS2Bleed check says REVIEW'; break }
+        if ($os.Status -eq 'REVIEW') { $final = 'REVIEW'; $detail = 'IIS2Bleed: the update is listed as installed but the OS build is still old'; break }
         if ($os.Status -eq 'REBOOT_REQUIRED') { $needReboot = $true }
         if ($os.Status -eq 'NOT_PATCHED') {
-            if ($allowed.Contains('InstallOsFix')) {
+            if ($pendingAtStart) {
+                $needReboot = $true
+            }
+            elseif ($allowed -contains 'InstallOsFix') {
                 $need = [double]$AltecPatch.OsNeedFreeGB[$facts.Build]
-                if ($cfg.MinFreeGB -gt 0) { $need = [double]$cfg.MinFreeGB }
                 Write-AltecStatus 'Installing the IIS2Bleed fix: download, then 30-90 minutes to install'
-                $install = Install-AltecUpdateSet -Packages $AltecPatch.OsPackages[$facts.Build] -Facts $facts -Apply $true -WorkDir (Join-Path $cfg.WorkDir 'IIS2Bleed') -NeedFreeGB $need
+                $install = Install-AltecUpdateSet -Packages $AltecPatch.OsPackages[$facts.Build] -Facts $facts -Apply $true -WorkDir "$($cfg.WorkDir)\IIS2Bleed" -NeedFreeGB $need
                 Show-AltecInstallResult $install
                 $state.IIS2Bleed = "fix $($install.Status)"
                 $facts = Get-AltecFacts
 
                 if ($install.Status -eq 'FAILED' -or $install.Status -eq 'ERROR' -or $install.Status -eq 'REVIEW') {
-                    # With a restart already pending (for example from the .NET fix), retry after the restart before calling it failed
-                    if ($needReboot) { $state.IIS2Bleed = "fix $($install.Status), retry after restart" }
-                    else             { $final = $install.Status; $detail = "IIS2Bleed fix: $($install.Detail)"; break }
+                    $final = $install.Status; $detail = "IIS2Bleed fix: $($install.Detail)"; break
                 }
                 elseif ($install.Status -eq 'REBOOT_REQUIRED') { $needReboot = $true }
                 else {
@@ -1526,26 +1558,26 @@ try {
                     elseif ($os.Status -ne 'PATCHED') { $final = 'REVIEW'; $detail = "IIS2Bleed still $($os.Status) after the fix"; break }
                 }
             } else {
-                $missing.Add('InstallOsFix')
+                $notDone = $true
             }
         }
 
         # ---- 3. Restart ----
         if ($needReboot) {
-            if ($missing.Count -gt 0) { $final = 'NOT_PATCHED' } else { $final = 'REBOOT_REQUIRED' }
-            if ($allowed.Contains('Reboot')) {
+            $final = 'REBOOT_REQUIRED'
+            if ($pendingAtStart) { $why = 'a restart was already pending, so nothing was installed' } else { $why = 'a restart is needed to finish the update' }
+            if ($allowed -contains 'Reboot') {
                 $code = Request-AltecReboot -DelaySeconds $cfg.RebootDelay -Reason 'Altec: restarting to finish the December 2026 IIS security updates.'
-                if ($code -eq 0) { $detail = "restart scheduled in $($cfg.RebootDelay) seconds (cancel: shutdown /a); run this again after it is back" }
-                else             { $detail = "a restart is needed; shutdown.exe returned $code (one may already be scheduled)" }
+                if ($code -eq 0) { $detail = "$why; restart scheduled in $($cfg.RebootDelay) seconds (cancel: shutdown /a). Run this again after it is back" }
+                else             { $detail = "$why; shutdown.exe returned $code (a restart may already be scheduled)" }
             } else {
-                $detail = 'restart the server, then run this again'
+                $detail = "$why; restart the server, then run this again"
             }
-            if ($missing.Count -gt 0) { $detail += '; not allowed on this run: ' + ($missing -join ', ') }
             break
         }
-        if ($missing.Count -gt 0) {
+        if ($notDone) {
             $final  = 'NOT_PATCHED'
-            $detail = 'a fix is missing; add to AllowedActions to install: ' + ($missing -join ', ')
+            $detail = 'a fix is missing; run again with Mode = Patch'
             break
         }
 
@@ -1558,32 +1590,39 @@ try {
         }
         Write-Output ''
         Write-AltecStatus 'Step 3: ASP.NET machine keys'
-        $rotation = Invoke-AltecKeyRotation -Facts $facts -Apply ($allowed.Contains('RotateKeys')) -KeyMode $cfg.KeyMode -Force $cfg.Force -BackupRoot (Join-Path $cfg.WorkDir 'KeyBackup')
+        $rotation = Invoke-AltecKeyRotation -Facts $facts -Apply ($allowed -contains 'RotateKeys') -KeyMode $cfg.KeyMode -Force $cfg.Force -BackupRoot "$($cfg.WorkDir)\KeyBackup"
         Write-Output ((Get-AltecRotationLine $rotation) -replace '^RESULT:', 'CHECK:')
         Show-AltecRotation $rotation
-        $state.Keys = $rotation.Status
 
-        if ($rotation.Status -eq 'DONE' -or $rotation.Status -eq 'ALREADY_DONE') {
-            $final = 'COMPLETE'; $detail = 'both fixes in effect; machine keys rotated'
+        if ($rotation.Status -eq 'DONE') {
+            $state.Keys = 'rotated'
+            $final = 'COMPLETE'; $detail = "both fixes in effect; $($rotation.Detail)"
+        }
+        elseif ($rotation.Status -eq 'ALREADY_DONE') {
+            $state.Keys = 'rotated earlier'
+            $final = 'COMPLETE'; $detail = "both fixes in effect; $($rotation.Detail)"
         }
         elseif ($rotation.Status -eq 'REPORT_ONLY') {
-            $state.Keys = 'not rotated'
+            $state.Keys = 'none found'
             $final  = 'COMPLETE'
-            $detail = 'both fixes in effect; no machineKey or password in web.config (allow RotateKeys only if attacker code ran on this server)'
+            $detail = 'both fixes in effect; no machineKey or password in web.config'
         }
         elseif ($rotation.Status -eq 'KEYS_TO_REVIEW') {
             $state.Keys = 'not rotated'
             $final  = 'KEYS_TO_REVIEW'
-            $detail = "both fixes in effect; web.config holds $($rotation.KeyCount) machineKey entr(ies) and $($rotation.PwdCount) password(s). Allow RotateKeys if this server faced the internet while unpatched"
+            $detail = "both fixes in effect; web.config holds $($rotation.KeyCount + $rotation.ManualKeyCount) machineKey(s) and $($rotation.PwdCount) password(s). If this server faced the internet while unpatched, run again with Mode = RotateKeys and change the passwords by hand"
         }
         elseif ($rotation.Status -eq 'OUT_OF_SCOPE') {
-            $final = 'COMPLETE'; $detail = "both fixes in effect; rotation not run: $($rotation.Detail)"
+            $state.Keys = 'not applicable'
+            $final = 'COMPLETE'; $detail = "both fixes in effect; no key rotation: $($rotation.Detail)"
         }
         elseif ($rotation.Status -eq 'BLOCKED') {
-            $final = 'REVIEW'; $detail = "checks passed but the rotation says BLOCKED: $($rotation.Detail)"
+            $state.Keys = 'blocked'
+            $final = 'REVIEW'; $detail = "checks passed but the rotation refused: $($rotation.Detail)"
         }
         else {
-            $final = 'FAILED'; $detail = "key rotation $($rotation.Status): $($rotation.Detail)"
+            $state.Keys = 'rotation failed'
+            $final = 'FAILED'; $detail = "key rotation: $($rotation.Detail)"
         }
     } while ($false)
 } catch {
@@ -1592,7 +1631,6 @@ try {
 }
 
 $line = 'RESULT: {0} | Host: {1} | NemesIIS: {2} | IIS2Bleed: {3} | keys: {4} | {5}' -f $final, $env:COMPUTERNAME, $state.NemesIIS, $state.IIS2Bleed, $state.Keys, $detail
-Write-Output ''
-Write-Output $line
-$fieldText = ($line -replace '^RESULT: ', '') + (' | {0:yyyy-MM-dd HH:mm}' -f (Get-Date))
-Complete-AltecRun -Status $final -FieldText $fieldText -ResultField $cfg.ResultField
+# Custom field: the result first so a NinjaOne filter on "starts with" or "contains" works, the detail last (it may be cut at 200 characters)
+$fieldText = '{0} | {1} | NemesIIS: {2} | IIS2Bleed: {3} | keys: {4} | {5:yyyy-MM-dd HH:mm} | {6}' -f $final, $osText, $state.NemesIIS, $state.IIS2Bleed, $state.Keys, (Get-Date), $detail
+Complete-AltecRun -Status $final -Line $line -FieldText $fieldText -ResultField $cfg.ResultField

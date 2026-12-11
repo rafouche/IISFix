@@ -1,6 +1,6 @@
-# Lab test for the Altec IIS fix scripts (version 1.1.0)
+# Lab test for Invoke-AltecIISFix.ps1 (version 2.0.0)
 
-The scripts have never run on Windows. This is the first run. Do every step in order and compare each `RESULT:` line with the one shown. If a result is different, stop, save the transcript, and report it. Do not carry on to the next step.
+The script has never run on Windows. This is the first run. Do every step in order and compare each `RESULT:` line with the one shown. If a result is different, stop, save the transcript, and report it. Do not carry on to the next step.
 
 Time needed: about 2 to 3 hours, most of it waiting for the cumulative update and the restart.
 
@@ -21,8 +21,9 @@ Not on a client server. Not through NinjaOne. That comes after this passes.
 ## Conventions
 
 - Open **Windows PowerShell** (not PowerShell 7) with **Run as administrator**.
-- Every script is started with `powershell.exe -File`, the same way NinjaOne starts it, and the exit code is printed straight after. Compare both the `RESULT:` line and the exit code.
-- Each run prints exactly **one** line that starts with `RESULT:`. The install scripts and the all-in-one script also print `CHECK:` lines for their steps; those are progress, not the result. If a run prints two `RESULT:` lines, or none, report it.
+- The script is started with `powershell.exe -File`, the same way NinjaOne starts it, and the exit code is printed straight after. Compare both the `RESULT:` line and the exit code.
+- Each run prints exactly **one** line that starts with `RESULT:`, and it is the last line. Lines that start with `CHECK:` are the steps, not the result. If a run prints two `RESULT:` lines, or none, report it.
+- Just above the `RESULT:` line every run prints `Custom field 'iisFixStatus' not written: this run was not started by the NinjaOne agent.` That is expected here.
 - `LAB01` in the expected lines stands for your server name. `<...>` marks a part that differs per server. Dates and times will differ.
 
 ## Step 0. Prepare
@@ -88,26 +89,35 @@ Expected:
 
 ```
 5.1.<build>.<revision>
-Self-test: 260 passed, 0 failed.
+Self-test: 222 passed, 0 failed.
 exit=0
 ```
 
-Any line starting with `FAIL`, or any red error text, is a failure. This is the first time the scripts are parsed by the PowerShell version they are written for, so a failure here is the most likely one in this whole test. Stop and report it.
+Any line starting with `FAIL`, or any red error text, is a failure. This is the first time the script is parsed by the PowerShell version it is written for, so a failure here is the most likely one in this whole test. Stop and report it.
 
-## Step 2. Report only (changes nothing)
+## Step 2. Report (changes nothing)
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-AltecNemesIISFix.ps1; "exit=$LASTEXITCODE"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1; "exit=$LASTEXITCODE"
 ```
 
-Expected (first line of output, then the exit code):
+Expected, in this order:
+
+- First line: `Altec IIS fix, December 2026. Mode: Report (changes nothing)`
+- `CHECK: NOT_PATCHED | Host: LAB01 | NemesIIS CVE-2026-142748 | Server 2022 (20348.<ubr>) | .NET 4.8 | reboot pending: no | last boot <date time>` and a table with one row per .NET version: `State` = `MISSING`, `Found` lower than `Fixed in`, `KB listed` = `no`.
+- `CHECK: NOT_PATCHED | Host: LAB01 | IIS2Bleed CVE-2026-145705 | Server 2022 (20348.<ubr>) | reboot pending: no | last boot <date time>` and a table row with `State` = `MISSING`.
+- `Exposure: IIS installed: yes | HTTP/2 over TLS: on (default) | HTTP/2 cleartext: not set | HTTP/3: not set`
+- `machineKey settings found ...` with a row for `C:\inetpub\labkeys\web.config`, and `Connection strings with passwords ...` with a row saying `connection string 'LabDb' contains a password`.
+- Last lines:
 
 ```
-RESULT: NOT_PATCHED | Host: LAB01 | NemesIIS CVE-2026-142748 | Server 2022 (20348.<ubr>) | .NET 4.8 | reboot pending: no | last boot <date time>
-exit=1
+RESULT: NOT_PATCHED | Host: LAB01 | NemesIIS: NOT_PATCHED | IIS2Bleed: NOT_PATCHED | keys: - | a fix is missing; run again with Mode = Patch
+exit=10
 ```
 
-The table under it shows one row per .NET version with `State` = `MISSING`, a `Found` version lower than `Fixed in`, and `KB listed` = `no`. Check `Found` against a file by hand:
+**The key and the password themselves must not appear anywhere in the output** (checked in Step 9).
+
+Check the `Found` version in the first table against a file by hand:
 
 ```powershell
 (Get-Item "$env:windir\Microsoft.NET\Framework64\v4.0.30319\System.Web.dll").VersionInfo.FileVersion
@@ -115,69 +125,32 @@ The table under it shows one row per .NET version with `State` = `MISSING`, a `F
 
 `Found` must be this version or a little higher (it is the highest version among all .NET files), and the first two numbers must match (`4.8` or `4.7`).
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-AltecIIS2BleedFix.ps1; "exit=$LASTEXITCODE"
-```
-
-Expected:
-
-```
-RESULT: NOT_PATCHED | Host: LAB01 | IIS2Bleed CVE-2026-145705 | Server 2022 (20348.<ubr>) | reboot pending: no | last boot <date time>
-exit=1
-```
-
-Followed by a table row with `State` = `MISSING`, then:
-
-```
-Exposure: IIS installed: yes | HTTP/2 over TLS: on (default) | HTTP/2 cleartext: not set | HTTP/3: not set
-machineKey settings found (rotate after patching if this server was reachable from the internet while unpatched):
-```
-
-with a row for `C:\inetpub\labkeys\web.config`, and a second list, `Connection strings with passwords`, with a row saying `connection string 'LabDb' contains a password`. **The key and the password themselves must not appear anywhere in the output.** Search the transcript for `LabOnly` and `0123456789ABCDEF` at the end (Step 9).
+Rotation must do nothing while the server is unpatched:
 
 ```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1 -Mode RotateKeys; "exit=$LASTEXITCODE"
+```
+
+Expected: first line `Mode: RotateKeys (may do: RotateKeys)`, and the same last lines as above (`RESULT: NOT_PATCHED | ...`, `exit=10`).
+
+A wrong Mode must stop the script, from the command line and from a NinjaOne script variable:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1 -Mode Bogus; "exit=$LASTEXITCODE"
+$env:mode = 'Bogus'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1; "exit=$LASTEXITCODE"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1 -Mode Report; "exit=$LASTEXITCODE"
+Remove-Item Env:\mode
 ```
 
-Expected last lines (after two `CHECK: NOT_PATCHED | ...` lines and their tables):
+Expected: the first two end with
 
 ```
-RESULT: NOT_PATCHED | Host: LAB01 | NemesIIS: NOT_PATCHED | IIS2Bleed: NOT_PATCHED | keys: - | a fix is missing; add to AllowedActions to install: InstallNetFix, InstallOsFix
-exit=1
-```
-
-The first line of the output must say `Mode: REPORT ONLY (no actions allowed)`.
-
-Rotation must refuse while the server is unpatched, even when told to apply:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISKeyRotation.ps1 -Apply true; "exit=$LASTEXITCODE"
-```
-
-Expected:
-
-```
-RESULT: BLOCKED | Host: LAB01 | key rotation | IIS2Bleed fix: NOT_PATCHED, NemesIIS fix: NOT_PATCHED | key mode Remove | both fixes must be in effect before keys are rotated; patch and restart first
-exit=8
-```
-
-Two error paths, which also change nothing:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1 -AllowedActions "InstallNetFix,Bogus"; "exit=$LASTEXITCODE"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1 -WorkDir "Q:\nowhere"; "exit=$LASTEXITCODE"
-```
-
-Expected (use a drive letter that does not exist for the second one):
-
-```
-RESULT: ERROR | Host: LAB01 | NemesIIS: - | IIS2Bleed: - | keys: - | Unknown action 'Bogus' in AllowedActions. Allowed: InstallNetFix, InstallOsFix, Reboot, RotateKeys.
+RESULT: ERROR | Host: LAB01 | NemesIIS: - | IIS2Bleed: - | keys: - | Unknown Mode 'Bogus'. Use one of: Report, Patch, PatchAndRestart, RotateKeys.
 exit=4
-RESULT: NOT_PATCHED | Host: LAB01 | NemesIIS: NOT_PATCHED | IIS2Bleed: NOT_PATCHED | keys: - | a fix is missing; add to AllowedActions to install: InstallNetFix, InstallOsFix
-exit=1
 ```
 
-(The second one is still report only, so the bad folder is never used. It must not print red error text.)
+and the third (parameter beats script variable) ends with `RESULT: NOT_PATCHED | ...` and `exit=10`.
 
 Confirm nothing changed:
 
@@ -187,27 +160,17 @@ Get-FileHash C:\inetpub\labkeys\web.config, C:\Lab\labkeys-web.config.original |
 Test-Path HKLM:\SOFTWARE\Altec\IISFix                     # False
 ```
 
-## Step 3. Install without restart
+## Step 3. Patch (no restart)
 
-Check the settings order first (parameter beats script variable):
-
-```powershell
-$env:allowedActions = 'Bogus'
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1; "exit=$LASTEXITCODE"
-Remove-Item Env:\allowedActions
-```
-
-Expected: `RESULT: ERROR | ... | Unknown action 'Bogus' in AllowedActions. ...` and `exit=4`. This proves the NinjaOne script variable is read.
-
-Now the install. It takes 30 to 90 minutes. A progress line appears every 30 seconds during a download and every 2 minutes during an install.
+This takes 30 to 90 minutes. A progress line appears every 30 seconds during a download and every 2 minutes during an install.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1 -AllowedActions "InstallNetFix,InstallOsFix"; "exit=$LASTEXITCODE"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1 -Mode Patch; "exit=$LASTEXITCODE"
 ```
 
 Expected in the output, in this order:
 
-- `Mode: allowed actions: InstallNetFix, InstallOsFix`
+- `Mode: Patch (may do: InstallNetFix, InstallOsFix)`
 - `Downloading KB5137287` (2022 with .NET 4.8; `KB5137284` with 4.8.1; on 2019 `KB5137289` with 4.8 or `KB5137290` with 4.7.2). **Only one** .NET package is downloaded. The other is listed as `Not needed (this server has .NET <version>)`.
 - A package table with `Installed` or `Installed, reboot required` for that KB.
 - `Downloading KB5133464` (2022) or `KB5134640` (2019), progress lines, then `Installed, reboot required`.
@@ -216,11 +179,11 @@ Expected in the output, in this order:
 Expected last lines:
 
 ```
-RESULT: REBOOT_REQUIRED | Host: LAB01 | NemesIIS: fix REBOOT_REQUIRED | IIS2Bleed: fix REBOOT_REQUIRED | keys: - | restart the server, then run this again
+RESULT: REBOOT_REQUIRED | Host: LAB01 | NemesIIS: fix REBOOT_REQUIRED | IIS2Bleed: fix REBOOT_REQUIRED | keys: - | a restart is needed to finish the update; restart the server, then run this again
 exit=2
 ```
 
-`NemesIIS:` may read `PATCHED` instead of `fix REBOOT_REQUIRED` when the .NET update did not need a restart. Both are correct.
+`NemesIIS:` may read `PATCHED` or `REBOOT_REQUIRED` instead of `fix REBOOT_REQUIRED` when the .NET update itself did not ask for a restart. All three are correct.
 
 The server must **not** restart by itself. Check:
 
@@ -232,25 +195,20 @@ shutdown /a
 
 Expected: only `wusa` log files (named after the KB) under `NemesIIS` and `IIS2Bleed`, **no `.msu` files left**; `wuauserv` start type the same as you wrote down in Step 0; `shutdown /a` answers that no shutdown was in progress (error 1116).
 
-Run the report once more **before** restarting. This is an observation step: it is not known yet how Windows lists an update that is installed but waiting for its restart.
+Run Patch once more **before** restarting. It must not install anything a second time:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1; "exit=$LASTEXITCODE"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1 -Mode Patch; "exit=$LASTEXITCODE"
 ```
 
-Expected, one of these two. Write down which one you got:
+Expected: **no** `Downloading` line, and
 
 ```
-RESULT: REBOOT_REQUIRED | Host: LAB01 | NemesIIS: REBOOT_REQUIRED | IIS2Bleed: REBOOT_REQUIRED | keys: - | restart the server, then run this again
+RESULT: REBOOT_REQUIRED | Host: LAB01 | NemesIIS: <...> | IIS2Bleed: <...> | keys: - | a restart was already pending, so nothing was installed; restart the server, then run this again
 exit=2
 ```
 
-```
-RESULT: NOT_PATCHED | Host: LAB01 | NemesIIS: <...> | IIS2Bleed: NOT_PATCHED | keys: - | restart the server, then run this again; not allowed on this run: InstallOsFix
-exit=1
-```
-
-The second one means Windows does not list the cumulative update until after the restart, so the script cannot tell "installed, waiting for restart" from "missing". That is not a reason to stop the test, but it must be reported: an install run repeated before the restart would then download the update a second time.
+Write down what `IIS2Bleed:` shows here, `REBOOT_REQUIRED` or `NOT_PATCHED`. Either is acceptable; it tells us whether Windows lists a cumulative update before its restart.
 
 ## Step 4. Restart and re-check
 
@@ -264,83 +222,49 @@ Wait for the update to finish and sign in again. Open Windows PowerShell as admi
 ```powershell
 Set-Location C:\Lab\IISFix
 Start-Transcript -Path C:\Lab\IISFix-labtest.txt -Append
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-AltecNemesIISFix.ps1; "exit=$LASTEXITCODE"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-AltecIIS2BleedFix.ps1; "exit=$LASTEXITCODE"
-```
-
-Expected:
-
-```
-RESULT: PATCHED | Host: LAB01 | NemesIIS CVE-2026-142748 | Server 2022 (20348.6016) | .NET 4.8 | reboot pending: no | last boot <today>
-exit=0
-RESULT: PATCHED | Host: LAB01 | IIS2Bleed CVE-2026-145705 | Server 2022 (20348.6016) | reboot pending: no | last boot <today>
-exit=0
-```
-
-Server 2019 shows `Server 2019 (17763.9623)`. Every table row has `State` = `OK` and `KB listed` = `yes`. If the result is `REBOOT_REQUIRED` with `reboot pending: Windows Update` or `servicing stack`, restart once more and repeat.
-
-Note for the report: does `Get-HotFix -Id KB5139776` (2022) or `KB5139772` (2019) find anything? Expected: an error saying it cannot be found.
-
-```powershell
+(Invoke-WebRequest http://localhost/labkeys/default.aspx -UseBasicParsing).Content
+(Invoke-WebRequest http://localhost/labauto/default.aspx -UseBasicParsing).Content
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1; "exit=$LASTEXITCODE"
 ```
 
-Expected last lines:
+Expected:
+
+- Both pages print `LABKEYS OK`.
+- `CHECK: PATCHED | Host: LAB01 | NemesIIS CVE-2026-142748 | Server 2022 (20348.6016) | ...` (Server 2019: `17763.9623`), every table row `State` = `OK` and `KB listed` = `yes`.
+- `CHECK: PATCHED | Host: LAB01 | IIS2Bleed CVE-2026-145705 | ...`, `State` = `OK`.
+- `CHECK: KEYS_TO_REVIEW | Host: LAB01 | key rotation | IIS2Bleed fix: PATCHED, NemesIIS fix: PATCHED | key mode Remove | machine keys in 1 file(s), 0 more to rotate by hand, passwords in 1 connection string(s), <n> app pool(s); not rotated`
+- An `Application pools` table: one row per pool; `DefaultAppPool` has `Identity` = `ApplicationPoolIdentity` and `Keys found` of 1 or more.
+- Last lines:
 
 ```
-RESULT: KEYS_TO_REVIEW | Host: LAB01 | NemesIIS: PATCHED | IIS2Bleed: PATCHED | keys: not rotated | both fixes in effect; web.config holds 1 machineKey entr(ies) and 1 password(s). Allow RotateKeys if this server faced the internet while unpatched
+RESULT: KEYS_TO_REVIEW | Host: LAB01 | NemesIIS: PATCHED | IIS2Bleed: PATCHED | keys: not rotated | both fixes in effect; web.config holds 1 machineKey(s) and 1 password(s). If this server faced the internet while unpatched, run again with Mode = RotateKeys and change the passwords by hand
 exit=6
 ```
 
-The install scripts must now find nothing to do:
+If the result is `REBOOT_REQUIRED`, restart once more and repeat.
+
+Patch must now find nothing to do:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-AltecNemesIISFix.ps1 -Apply true; "exit=$LASTEXITCODE"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-AltecIIS2BleedFix.ps1 -Apply true; "exit=$LASTEXITCODE"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1 -Mode Patch; "exit=$LASTEXITCODE"
 ```
 
-Expected last lines (each run also prints a `CHECK: PATCHED | ...` line first):
+Expected: no `Downloading` line, the same `RESULT: KEYS_TO_REVIEW | ...` and `exit=6`. `Test-Path HKLM:\SOFTWARE\Altec\IISFix` is still `False`.
 
-```
-RESULT: PATCHED | Host: LAB01 | NemesIIS fix CVE-2026-142748 | fix already in effect; nothing installed
-exit=0
-RESULT: PATCHED | Host: LAB01 | IIS2Bleed fix CVE-2026-145705 | fix already in effect; nothing installed
-exit=0
-```
+Note for the report: does `Get-HotFix -Id KB5139776` (2022) or `KB5139772` (2019) find anything? Expected: an error saying it cannot be found.
 
-## Step 5. Key rotation: report
-
-Load both pages once so the application pool has made its auto-generated key:
+## Step 5. Key rotation with Remove
 
 ```powershell
-(Invoke-WebRequest http://localhost/labkeys/default.aspx -UseBasicParsing).Content
-(Invoke-WebRequest http://localhost/labauto/default.aspx -UseBasicParsing).Content
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISKeyRotation.ps1; "exit=$LASTEXITCODE"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1 -Mode RotateKeys; "exit=$LASTEXITCODE"
 ```
 
-Expected:
+Expected: the `labkeys` row reads `machineKey written into the file: now auto-generated`, every pool has `Cleared` = `yes`, a line names the backup folder, and the last lines are
 
 ```
-RESULT: KEYS_TO_REVIEW | Host: LAB01 | key rotation | IIS2Bleed fix: PATCHED, NemesIIS fix: PATCHED | key mode Remove | explicit keys in 1 file(s), passwords in 1 connection string(s), <n> app pool(s); not rotated
-exit=6
-```
-
-Below it: `Config files with machine keys:` listing `C:\inetpub\labkeys\web.config`, an `Application pools` table with one row per pool (`Identity` = `ApplicationPoolIdentity` for `DefaultAppPool`; `Keys found` is a number, 1 or more for `DefaultAppPool`), and the connection-string list. Nothing is changed: `Test-Path HKLM:\SOFTWARE\Altec\IISFix` is still `False`.
-
-## Step 6. Key rotation with Remove
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISKeyRotation.ps1 -Apply true -KeyMode Remove; "exit=$LASTEXITCODE"
-```
-
-Expected:
-
-```
-RESULT: DONE | Host: LAB01 | key rotation | IIS2Bleed fix: PATCHED, NemesIIS fix: PATCHED | key mode Remove | 1 config file(s) changed (Remove), auto-generated keys cleared for <n> app pool(s); users must sign in again
+RESULT: COMPLETE | Host: LAB01 | NemesIIS: PATCHED | IIS2Bleed: PATCHED | keys: rotated | both fixes in effect; 1 config file(s) changed (Remove), auto-generated keys cleared for <n> app pool(s); users must sign in again
 exit=0
 ```
-
-Below it, the `labkeys` row reads `machineKey written into the file: now auto-generated`, every pool has `Cleared` = `yes`, and a last line names the backup folder.
 
 Check each claim:
 
@@ -378,30 +302,19 @@ Expected:
 A second run must not rotate again:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISKeyRotation.ps1 -Apply true; "exit=$LASTEXITCODE"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1 -Mode RotateKeys; "exit=$LASTEXITCODE"
 ```
 
 Expected:
 
 ```
-RESULT: ALREADY_DONE | Host: LAB01 | key rotation | IIS2Bleed fix: PATCHED, NemesIIS fix: PATCHED | key mode Remove | keys rotated <date time>; Force = true rotates again
+RESULT: COMPLETE | Host: LAB01 | NemesIIS: PATCHED | IIS2Bleed: PATCHED | keys: rotated earlier | both fixes in effect; keys rotated <date time>; Force = true rotates again
 exit=0
 ```
 
-And the all-in-one script now finishes:
+and still only one dated folder under `C:\ProgramData\Altec\IISFix\KeyBackup`.
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1; "exit=$LASTEXITCODE"
-```
-
-Expected last lines:
-
-```
-RESULT: COMPLETE | Host: LAB01 | NemesIIS: PATCHED | IIS2Bleed: PATCHED | keys: ALREADY_DONE | both fixes in effect; machine keys rotated
-exit=0
-```
-
-## Step 7. Rollback from the KeyBackup folder
+## Step 6. Rollback from the KeyBackup folder
 
 This puts the old key back. It is also the set-up for the Replace test.
 
@@ -422,7 +335,7 @@ $j = Get-Content (Join-Path $b 'AutoGenKeys.json') -Raw | ConvertFrom-Json
 $j | Format-Table Source, SubKey, Name, Kind
 ```
 
-Expected: one or more rows whose `Name` starts with `AutoGenKey`. `Source` is `HKLM (Registry64)`, `HKLM (Registry32)` or `HKU profile of S-1-5-...`.
+Expected: one or more rows whose `Name` starts with `AutoGenKey`. `Source` is `HKLM (Registry64)`, `HKLM (Registry32)` or `HKU profile of S-1-5-...`. For profile rows, `SubKey` starts with the account's SID (`S-1-5-82-...\Software\Microsoft\ASP.NET\...`), not with a name starting `AltecIISFix_`.
 
 Restore test, only if there is a row with `Source` = `HKLM (Registry64)` (skip it otherwise and say so in your report):
 
@@ -439,26 +352,30 @@ iisreset /start
 
 Expected: a byte count (1024 for `AutoGenKeyV4`) and `LABKEYS OK`.
 
-Rows whose `Source` starts with `HKU profile` belong to an application pool's own profile. Their `SubKey` may start with a temporary name (`AltecIISFix_S_1_5_...`) instead of the account's SID. Restoring those needs `reg load` of that profile's `NTUSER.DAT` by hand; do not test it here, but note in your report whether such rows exist.
+Rows whose `Source` starts with `HKU profile` belong to an application pool's own profile. Restoring those needs `reg load` of that profile's `NTUSER.DAT` by hand; do not test it here.
+
+## Step 7. Report after the rollback
+
+The old key is back in the file, but the rotation is still recorded as done:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1; "exit=$LASTEXITCODE"
+```
+
+Expected: `keys: rotated earlier`, `RESULT: COMPLETE | ...`, `exit=0`. The `Config files with machine keys` list still shows `C:\inetpub\labkeys\web.config`. (This is why the rollback is for recovery only: the report no longer flags the server.)
 
 ## Step 8. Key rotation with Replace
 
-The marker from Step 6 is still there, so `Force` is needed.
+The marker from Step 5 is still there, so `Force` is needed.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISKeyRotation.ps1 -Apply true -KeyMode Replace; "exit=$LASTEXITCODE"
-```
-
-Expected: `RESULT: ALREADY_DONE | ...` and `exit=0`, and the file is unchanged (it still holds the old key from Step 7).
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISKeyRotation.ps1 -Apply true -KeyMode Replace -Force true; "exit=$LASTEXITCODE"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AltecIISFix.ps1 -Mode RotateKeys -KeyMode Replace -Force true; "exit=$LASTEXITCODE"
 ```
 
 Expected:
 
 ```
-RESULT: DONE | Host: LAB01 | key rotation | IIS2Bleed fix: PATCHED, NemesIIS fix: PATCHED | key mode Replace | 1 config file(s) changed (Replace), auto-generated keys cleared for <n> app pool(s); users must sign in again
+RESULT: COMPLETE | Host: LAB01 | NemesIIS: PATCHED | IIS2Bleed: PATCHED | keys: rotated | both fixes in effect; 1 config file(s) changed (Replace), auto-generated keys cleared for <n> app pool(s); users must sign in again
 exit=0
 ```
 
@@ -487,7 +404,7 @@ AES
 <html>...LABKEYS OK ...
 ```
 
-Two dated folders under `KeyBackup` (one from Step 6, one from now), and `KeyMode` = `Replace`.
+Two dated folders under `KeyBackup` (one from Step 5, one from now), and `KeyMode` = `Replace`.
 
 ## Step 9. Finish
 
@@ -497,9 +414,9 @@ Select-String -Path C:\Lab\IISFix-labtest.txt -Pattern 'LabOnly-NotARealPassword
 Select-String -Path C:\Lab\IISFix-labtest.txt -Pattern '^RESULT:' | ForEach-Object { $_.Line }
 ```
 
-Expected: the password count is the number of times **you** typed or displayed it in Step 0 (the here-string), and no `RESULT:` line or script table contains it. Check the hits by eye: none may be in script output.
+Expected: the password appears only where **you** typed it in Step 0 (the here-string). Check the hits by eye: none may be in script output.
 
-Send back `C:\Lab\IISFix-labtest.txt` and the `.evtx` files under `C:\ProgramData\Altec\IISFix`.
+Send back `C:\Lab\IISFix-labtest.txt` and the log files under `C:\ProgramData\Altec\IISFix`.
 
 Clean up, or revert the VM to its snapshot:
 
@@ -515,8 +432,8 @@ Remove-Item HKLM:\SOFTWARE\Altec\IISFix -Recurse -Force
 
 Test these separately before relying on them:
 
-- The `Reboot` action and `RebootAfter` (schedule with a long delay, check the on-screen warning, cancel with `shutdown /a`).
-- A run started by NinjaOne as SYSTEM, including script variables and the `ResultField` custom field.
+- `PatchAndRestart` (use `-RebootDelaySeconds 900`, check the on-screen warning, cancel with `shutdown /a`).
+- A run started by NinjaOne as SYSTEM: the `mode` drop-down and the `iisFixStatus` custom field. Do this next, on the same lab server, before any client server.
 - Server 2016 (servicing stack update, then the OS update) and Server 2025 (checkpoint update, package signature of the newer update format).
 - A server where the Windows Update service is disabled.
 - A server below the July 2025 update (expected: `REVIEW`, nothing installed).
@@ -527,6 +444,6 @@ Test these separately before relying on them:
 
 1. Do not go on to the next step.
 2. `Stop-Transcript`, and keep `C:\Lab\IISFix-labtest.txt`.
-3. If the failure was in Step 6 or 8 and a site does not load: `iisreset /start`, then the rollback in Step 7.
-4. If the failure was in Step 3: check `Get-Service wuauserv` has its original start type, and look at the `.evtx` log named after the KB in `C:\ProgramData\Altec\IISFix`.
+3. If the failure was in Step 5 or 8 and a site does not load: `iisreset /start`, then the rollback in Step 6.
+4. If the failure was in Step 3: check `Get-Service wuauserv` has its original start type, and look at the log named after the KB in `C:\ProgramData\Altec\IISFix`.
 5. Revert the VM to its snapshot before testing a corrected version.
