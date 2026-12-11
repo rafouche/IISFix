@@ -23,12 +23,12 @@
       5. COMPLETE: done.
 
     Result            Exit  Meaning / next step
-    COMPLETE          0     both fixes in effect; nothing in web.config left to deal with
+    COMPLETE          0     all fixes in effect; nothing in web.config left to deal with
     REBOOT_REQUIRED   2     restart (or wait for the scheduled restart), then run this again
     OUT_OF_SCOPE      3     not Windows Server 2016, 2019, 2022 or 2025
     ERROR             4     could not run (not administrator, unknown Mode, disk space, unexpected error)
     REVIEW            5     a result needs a person; read the output
-    KEYS_TO_REVIEW    6     both fixes in effect; web.config holds a machineKey or passwords
+    KEYS_TO_REVIEW    6     all fixes in effect; web.config holds a machineKey or passwords
     FAILED            7     an install or the rotation failed; read the output
     NOT_PATCHED       10    a fix is missing; run again with Mode = Patch
     Exit 1 is never used: it is what PowerShell returns when the script itself could not start.
@@ -105,7 +105,7 @@ trap {
 # One exit code per result, for NinjaOne conditions. 1 is left unused on purpose: it is what PowerShell
 # itself returns when a script cannot be read or crashes, so it must never mean a real result.
 $AltecExitCodes = @{
-    COMPLETE        = 0    # both fixes in effect; nothing left to do
+    COMPLETE        = 0    # all fixes in effect; nothing left to do
     REBOOT_REQUIRED = 2    # a restart is needed before anything else
     OUT_OF_SCOPE    = 3    # this script does not cover this machine
     ERROR           = 4    # the script could not run
@@ -294,7 +294,7 @@ function Complete-AltecRun {
 # Sources: Microsoft CVE records for CVE-2026-142748 and CVE-2026-145705, the December 8, 2026 .NET Framework
 # and Windows release notes, and the Microsoft Update Catalog. The 40 hex characters at the end of each file
 # name are the SHA-1 the catalog publishes; every download is checked against it before it is installed.
-# Checked against the MSRC Security Update Guide, support.microsoft.com and the Update Catalog on 2026-12-10:
+# Checked against the MSRC Security Update Guide, support.microsoft.com and the Update Catalog on 2026-12-11:
 # fixed versions, KB numbers, download addresses, SHA-1 values and sizes.
 
 $AltecPatch = @{
@@ -310,7 +310,7 @@ $AltecPatch = @{
         V2_2019 = [version]'2.0.50727.9077'   # .NET 3.5 on Server 2019
         V2_2016 = [version]'2.0.50727.8990'   # .NET 3.5 on Server 2016
     }
-    Net2016LcuKB  = 'KB5134786'     # Server 2016: .NET 3.5 and 4.6.2-4.7.2 are fixed by the OS cumulative update
+    Net2016LcuKB  = 'KB5143581'     # Server 2016: .NET 3.5 and 4.6.2-4.7.2 are fixed by the OS cumulative update
     Net2016LcuUbr = 9782            # = OS build 14393.9782
 
     # Packages per OS build, in install order.
@@ -340,39 +340,50 @@ $AltecPatch = @{
         14393 = @(   # order matters: servicing stack first
             @{ KB = 'KB5134638'; What = 'Servicing stack update'; SkipAtUBR = 9782; SizeMB = 12
                Url = 'https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2026/12/windows10.0-kb5134638-x64_1c509c9ac726c349e6699e40467cd1f30cb6568d.msu' }
-            @{ KB = 'KB5134786'; What = 'OS cumulative update (.NET 3.5, 4.6.2-4.7.2)'; MinUBR = 9782; NeedsUBR = 8246; SizeMB = 1655
-               Url = 'https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/secu/2026/12/windows10.0-kb5134786-x64_1498fc079b1f3c70dc69653c435792a33b606c28.msu' }
+            @{ KB = 'KB5143581'; What = 'OS cumulative update (.NET 3.5, 4.6.2-4.7.2)'; MinUBR = 9782; NeedsUBR = 8246; SizeMB = 1655
+               Url = 'https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/secu/2026/12/windows10.0-kb5143581-x64_a44a2f58c9a7b0d1d7a623987553c969d24fec47.msu' }
             @{ KB = 'KB5137295'; What = '.NET 4.8'; Net = '4.8'; SizeMB = 61
                Url = 'https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2026/12/windows10.0-kb5137295-x64-ndp48_eb1ccfedc79b8ab6da4e1084f3139ee6e71c2205.msu' }
         )
     }
     NetNeedFreeGB = @{ 26100 = 1; 20348 = 1; 17763 = 1; 14393 = 6 }
 
-    # ---- CVE-2026-145705 (IIS2Bleed): first OS build that contains the fix ----
+    # ---- Windows cumulative update: first OS build that contains both fixes ----
+    #   CVE-2026-145705 (IIS2Bleed, HTTP.sys)      fixed by the December 8, 2026 update
+    #   CVE-2026-105519 (IIS access bypass)        fixed by the December 10, 2026 out-of-band update
+    # The out-of-band update is cumulative and holds both, so it is the only OS update installed.
     OsFixed = @{
-        17763 = @{ UBR = 9623;  KB = 'KB5134640'; HotpatchKB = '' }
-        20348 = @{ UBR = 6016;  KB = 'KB5133464'; HotpatchKB = '' }
-        26100 = @{ UBR = 34029; KB = 'KB5134635'; HotpatchKB = 'KB5134633' }   # hotpatched hosts show a lower build
+        14393 = @{ UBR = 9784;  KB = 'KB5143581'; HotpatchKB = '' }
+        17763 = @{ UBR = 9625;  KB = 'KB5143582'; HotpatchKB = '' }
+        20348 = @{ UBR = 6019;  KB = 'KB5143584'; HotpatchKB = '' }
+        26100 = @{ UBR = 34034; KB = 'KB5143580'; HotpatchKB = 'KB5143588' }   # hotpatched hosts show a lower build
     }
-    OsNotListed = @(14393, 25398)   # Server 2016 and 23H2: not on Microsoft's affected list for this CVE
+    OsNotListed = @(25398)                  # Server 23H2: not on Microsoft's affected list
+    OsBleedBuilds = @(17763, 20348, 26100)  # IIS2Bleed (the reason for key rotation) does not affect Server 2016
 
     OsPackages = @{
         26100 = @(   # order matters: checkpoint first
             @{ KB = 'KB5043080'; What = 'Checkpoint cumulative update (prerequisite)'; MinUBR = 1742; Checkpoint = $true; SizeMB = 509
                Url = 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/d8b7f92b-bd35-4b4c-96e5-46ce984b31e0/public/windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu' }
-            @{ KB = 'KB5134635'; What = 'December 2026 cumulative update'; MinUBR = 34029; HotpatchKB = 'KB5134633'; SizeMB = 1983
-               Url = 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/f321f7a8-2097-4fbd-8270-d2160a7f4f31/public/windows11.0-kb5134635-x64_39198a99115deedebc29b7aa44bd3746df594696.msu' }
+            @{ KB = 'KB5143580'; What = 'December 2026 out-of-band cumulative update'; MinUBR = 34034; HotpatchKB = 'KB5143588'; SizeMB = 1983
+               Url = 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/14a355fc-81e3-421e-8c24-4a900824512a/public/windows11.0-kb5143580-x64_bb20f6fca5282bdfa7e60318a930a73da82e53e8.msu' }
         )
         20348 = @(
-            @{ KB = 'KB5133464'; What = 'December 2026 cumulative update'; MinUBR = 6016; NeedsUBR = 3932; SizeMB = 589
-               Url = 'https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/secu/2026/12/windows10.0-kb5133464-x64_03280fdd4419915e875b858fd85926b3b376d546.msu' }
+            @{ KB = 'KB5143584'; What = 'December 2026 out-of-band cumulative update'; MinUBR = 6019; NeedsUBR = 3932; SizeMB = 590
+               Url = 'https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2026/12/windows10.0-kb5143584-x64_435762a5ca9b4dacca31e05e72690ae41b3b19c0.msu' }
         )
         17763 = @(
-            @{ KB = 'KB5134640'; What = 'December 2026 cumulative update'; MinUBR = 9623; NeedsUBR = 7558; SizeMB = 865
-               Url = 'https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2026/12/windows10.0-kb5134640-x64_9d1428622b27678313a588b26212f593d05aa4da.msu' }
+            @{ KB = 'KB5143582'; What = 'December 2026 out-of-band cumulative update'; MinUBR = 9625; NeedsUBR = 7558; SizeMB = 869
+               Url = 'https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2026/12/windows10.0-kb5143582-x64_a3fdd1b89a3ac5080ad6cf1168696b93db34c5fc.msu' }
+        )
+        14393 = @(   # order matters: servicing stack first
+            @{ KB = 'KB5134638'; What = 'Servicing stack update'; SkipAtUBR = 9782; SizeMB = 12
+               Url = 'https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2026/12/windows10.0-kb5134638-x64_1c509c9ac726c349e6699e40467cd1f30cb6568d.msu' }
+            @{ KB = 'KB5143581'; What = 'December 2026 out-of-band cumulative update'; MinUBR = 9784; NeedsUBR = 8246; SizeMB = 1655
+               Url = 'https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/secu/2026/12/windows10.0-kb5143581-x64_a44a2f58c9a7b0d1d7a623987553c969d24fec47.msu' }
         )
     }
-    OsNeedFreeGB = @{ 26100 = 10; 20348 = 5; 17763 = 6 }
+    OsNeedFreeGB = @{ 26100 = 10; 20348 = 5; 17763 = 6; 14393 = 6 }
 }
 
 #endregion
@@ -716,11 +727,11 @@ function Get-AltecOsStatus {
 
     if (-not $Facts.IsServer) {
         $status = 'OUT_OF_SCOPE'
-        $note   = 'This check covers Windows Server 2019, 2022 and 2025.'
+        $note   = 'This check covers Windows Server 2016, 2019, 2022 and 2025.'
     }
     elseif (-not $AltecPatch.OsFixed.ContainsKey($build)) {
         $status = 'OUT_OF_SCOPE'
-        if ($AltecPatch.OsNotListed -contains $build) { $note = "Microsoft does not list $($Facts.OsName) as affected by CVE-2026-145705. Not listed is not the same as proven safe." }
+        if ($AltecPatch.OsNotListed -contains $build) { $note = "Microsoft does not list $($Facts.OsName) as affected by CVE-2026-145705 or CVE-2026-105519. Not listed is not the same as proven safe." }
         else                                          { $note = "Windows Server build $build is not covered by this check." }
     }
     else {
@@ -752,6 +763,7 @@ function Get-AltecOsStatus {
     return [pscustomobject]@{
         Status   = $status
         Covered  = $covered
+        BleedApplies = ($covered -and ($AltecPatch.OsBleedBuilds -contains $build))
         Checks   = $checks
         Note     = $note
         IIS      = $iis
@@ -765,7 +777,7 @@ function Get-AltecOsStatus {
 
 function Get-AltecOsLine {
     param($Facts, $Os)
-    $format = 'RESULT: {0} | Host: {1} | IIS2Bleed CVE-2026-145705 | {2} ({3}.{4}) | reboot pending: {5} | last boot {6:yyyy-MM-dd HH:mm}'
+    $format = 'RESULT: {0} | Host: {1} | Windows update CVE-2026-145705 CVE-2026-105519 | {2} ({3}.{4}) | reboot pending: {5} | last boot {6:yyyy-MM-dd HH:mm}'
     return ($format -f $Os.Status, $env:COMPUTERNAME, $Facts.OsName, $Facts.Build, $Facts.Ubr, (Get-AltecRebootText $Facts), $Facts.LastBoot)
 }
 
@@ -1308,8 +1320,8 @@ function Invoke-AltecKeyRotation {
     # Gate: both fixes must be in effect. A key rotated while a hole is open can be stolen again.
     $os     = Get-AltecOsStatus -Facts $Facts -SkipExposure
     $net    = Get-AltecNetStatus -Facts $Facts
-    $r.Gate = "IIS2Bleed fix: $($os.Status), NemesIIS fix: $($net.Status)"
-    if (-not $os.Covered -and -not $Force) {
+    $r.Gate = "Windows update: $($os.Status), NemesIIS fix: $($net.Status)"
+    if (-not $os.BleedApplies -and -not $Force) {
         $r.Status = 'OUT_OF_SCOPE'; $r.Detail = 'IIS2Bleed does not affect this Windows version; Force = true rotates anyway'; return $r
     }
 
@@ -1457,7 +1469,8 @@ $cfg = @{
 }
 
 $allowed    = @()
-$state      = [ordered]@{ NemesIIS = '-'; IIS2Bleed = '-'; Keys = '-' }
+$state      = [ordered]@{ NemesIIS = '-'; Windows = '-'; Keys = '-' }
+$osKbStaged = $false     # Server 2016: step 1 already installed the OS update in this run
 $final      = 'ERROR'
 $detail     = ''
 $osText     = ''
@@ -1506,6 +1519,9 @@ try {
                 $install = Install-AltecUpdateSet -Packages $AltecPatch.NetPackages[$facts.Build] -Facts $facts -Apply $true -WorkDir "$($cfg.WorkDir)\NemesIIS" -NeedFreeGB $need
                 Show-AltecInstallResult $install
                 $state.NemesIIS = "fix $($install.Status)"
+                $osKb = ''
+                if ($AltecPatch.OsFixed.ContainsKey($facts.Build)) { $osKb = $AltecPatch.OsFixed[$facts.Build].KB }
+                if (@($install.Results | Where-Object { $_.KB -eq $osKb -and $_.Result -like 'Installed*' }).Count -gt 0) { $osKbStaged = $true }
                 $facts = Get-AltecFacts
 
                 if ($install.Status -eq 'FAILED' -or $install.Status -eq 'ERROR' -or $install.Status -eq 'REVIEW') {
@@ -1523,39 +1539,42 @@ try {
             }
         }
 
-        # ---- 2. IIS2Bleed ----
+        # ---- 2. Windows cumulative update ----
         Write-Output ''
-        Write-AltecStatus 'Step 2: IIS2Bleed fix (Windows cumulative update, CVE-2026-145705)'
+        Write-AltecStatus 'Step 2: Windows cumulative update (IIS2Bleed CVE-2026-145705, IIS access bypass CVE-2026-105519)'
         $os = Get-AltecOsStatus -Facts $facts
         Write-Output ((Get-AltecOsLine $facts $os) -replace '^RESULT:', 'CHECK:')
         Show-AltecOsStatus $os
-        $state.IIS2Bleed = $os.Status
-        if (-not $os.Covered) { $state.IIS2Bleed = 'not affected' }
-        $bleedApplies = $os.Covered
+        $state.Windows = $os.Status
+        if (-not $os.Covered) { $state.Windows = 'not affected' }
+        $bleedApplies = $os.BleedApplies
 
-        if ($os.Status -eq 'REVIEW') { $final = 'REVIEW'; $detail = 'IIS2Bleed: the update is listed as installed but the OS build is still old'; break }
+        if ($os.Status -eq 'REVIEW') { $final = 'REVIEW'; $detail = 'Windows update: the update is listed as installed but the OS build is still old'; break }
         if ($os.Status -eq 'REBOOT_REQUIRED') { $needReboot = $true }
         if ($os.Status -eq 'NOT_PATCHED') {
             if ($pendingAtStart) {
                 $needReboot = $true
             }
+            elseif ($osKbStaged) {
+                $needReboot = $true; $state.Windows = 'fix REBOOT_REQUIRED'
+            }
             elseif ($allowed -contains 'InstallOsFix') {
                 $need = [double]$AltecPatch.OsNeedFreeGB[$facts.Build]
-                Write-AltecStatus 'Installing the IIS2Bleed fix: download, then 30-90 minutes to install'
+                Write-AltecStatus 'Installing the Windows update: download, then 30-90 minutes to install'
                 $install = Install-AltecUpdateSet -Packages $AltecPatch.OsPackages[$facts.Build] -Facts $facts -Apply $true -WorkDir "$($cfg.WorkDir)\IIS2Bleed" -NeedFreeGB $need
                 Show-AltecInstallResult $install
-                $state.IIS2Bleed = "fix $($install.Status)"
+                $state.Windows = "fix $($install.Status)"
                 $facts = Get-AltecFacts
 
                 if ($install.Status -eq 'FAILED' -or $install.Status -eq 'ERROR' -or $install.Status -eq 'REVIEW') {
-                    $final = $install.Status; $detail = "IIS2Bleed fix: $($install.Detail)"; break
+                    $final = $install.Status; $detail = "Windows update: $($install.Detail)"; break
                 }
                 elseif ($install.Status -eq 'REBOOT_REQUIRED') { $needReboot = $true }
                 else {
                     $os = Get-AltecOsStatus -Facts $facts -SkipExposure
-                    $state.IIS2Bleed = $os.Status
+                    $state.Windows = $os.Status
                     if     ($os.Status -eq 'REBOOT_REQUIRED') { $needReboot = $true }
-                    elseif ($os.Status -ne 'PATCHED') { $final = 'REVIEW'; $detail = "IIS2Bleed still $($os.Status) after the fix"; break }
+                    elseif ($os.Status -ne 'PATCHED') { $final = 'REVIEW'; $detail = "Windows update still $($os.Status) after the install"; break }
                 }
             } else {
                 $notDone = $true
@@ -1585,7 +1604,7 @@ try {
         if (-not $bleedApplies -and -not $cfg.Force) {
             $state.Keys = 'not needed'
             $final      = 'COMPLETE'
-            $detail     = 'NemesIIS fix in effect; IIS2Bleed does not affect this Windows version, so no key rotation (Force = true rotates anyway)'
+            $detail     = 'fixes in effect; IIS2Bleed does not affect this Windows version, so no key rotation (Force = true rotates anyway)'
             break
         }
         Write-Output ''
@@ -1596,25 +1615,25 @@ try {
 
         if ($rotation.Status -eq 'DONE') {
             $state.Keys = 'rotated'
-            $final = 'COMPLETE'; $detail = "both fixes in effect; $($rotation.Detail)"
+            $final = 'COMPLETE'; $detail = "all fixes in effect; $($rotation.Detail)"
         }
         elseif ($rotation.Status -eq 'ALREADY_DONE') {
             $state.Keys = 'rotated earlier'
-            $final = 'COMPLETE'; $detail = "both fixes in effect; $($rotation.Detail)"
+            $final = 'COMPLETE'; $detail = "all fixes in effect; $($rotation.Detail)"
         }
         elseif ($rotation.Status -eq 'REPORT_ONLY') {
             $state.Keys = 'none found'
             $final  = 'COMPLETE'
-            $detail = 'both fixes in effect; no machineKey or password in web.config'
+            $detail = 'all fixes in effect; no machineKey or password in web.config'
         }
         elseif ($rotation.Status -eq 'KEYS_TO_REVIEW') {
             $state.Keys = 'not rotated'
             $final  = 'KEYS_TO_REVIEW'
-            $detail = "both fixes in effect; web.config holds $($rotation.KeyCount + $rotation.ManualKeyCount) machineKey(s) and $($rotation.PwdCount) password(s). If this server faced the internet while unpatched, run again with Mode = RotateKeys and change the passwords by hand"
+            $detail = "all fixes in effect; web.config holds $($rotation.KeyCount + $rotation.ManualKeyCount) machineKey(s) and $($rotation.PwdCount) password(s). If this server faced the internet while unpatched, run again with Mode = RotateKeys and change the passwords by hand"
         }
         elseif ($rotation.Status -eq 'OUT_OF_SCOPE') {
             $state.Keys = 'not applicable'
-            $final = 'COMPLETE'; $detail = "both fixes in effect; no key rotation: $($rotation.Detail)"
+            $final = 'COMPLETE'; $detail = "all fixes in effect; no key rotation: $($rotation.Detail)"
         }
         elseif ($rotation.Status -eq 'BLOCKED') {
             $state.Keys = 'blocked'
@@ -1630,7 +1649,7 @@ try {
     $detail = $_.Exception.Message
 }
 
-$line = 'RESULT: {0} | Host: {1} | NemesIIS: {2} | IIS2Bleed: {3} | keys: {4} | {5}' -f $final, $env:COMPUTERNAME, $state.NemesIIS, $state.IIS2Bleed, $state.Keys, $detail
+$line = 'RESULT: {0} | Host: {1} | NemesIIS: {2} | Windows: {3} | keys: {4} | {5}' -f $final, $env:COMPUTERNAME, $state.NemesIIS, $state.Windows, $state.Keys, $detail
 # Custom field: the result first so a NinjaOne filter on "starts with" or "contains" works, the detail last (it may be cut at 200 characters)
-$fieldText = '{0} | {1} | NemesIIS: {2} | IIS2Bleed: {3} | keys: {4} | {5:yyyy-MM-dd HH:mm} | {6}' -f $final, $osText, $state.NemesIIS, $state.IIS2Bleed, $state.Keys, (Get-Date), $detail
+$fieldText = '{0} | {1} | NemesIIS: {2} | Windows: {3} | keys: {4} | {5:yyyy-MM-dd HH:mm} | {6}' -f $final, $osText, $state.NemesIIS, $state.Windows, $state.Keys, (Get-Date), $detail
 Complete-AltecRun -Status $final -Line $line -FieldText $fieldText -ResultField $cfg.ResultField
